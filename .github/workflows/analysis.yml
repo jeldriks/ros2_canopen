@@ -1,0 +1,56 @@
+name: Analysis
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ master ]
+  workflow_dispatch:
+
+jobs:
+  sanitizers:
+    name: ASan + UBSan (rolling)
+    runs-on: ubuntu-24.04
+    env:
+      CCACHE_DIR: "${{ github.workspace }}/.ccache"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-sanitizers-${{github.run_id}}
+          restore-keys: ccache-sanitizers-
+      - uses: 'ros-industrial/industrial_ci@master'
+        env:
+          ROS_DISTRO: rolling
+          ROS_REPO: testing
+          BEFORE_INSTALL_TARGET_DEPENDENCIES: 'sudo apt-get update'
+          TARGET_CMAKE_ARGS: >-
+            -DCMAKE_BUILD_TYPE=Debug
+            -DCMAKE_CXX_FLAGS='-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer'
+          # Leaks in rclcpp/Lely teardown are not ours; UB and memory errors abort the test.
+          DOCKER_RUN_OPTS: >-
+            -e ASAN_OPTIONS=detect_leaks=0
+            -e UBSAN_OPTIONS=print_stacktrace=1
+
+  clang-tidy:
+    name: clang-tidy on changed files (rolling)
+    # Checks the .cpp files a pull request (or a manual run on another branch) changes against
+    # master; on master itself there is nothing to compare. Header-only changes aren't checked:
+    # industrial_ci only runs translation units from compile_commands.json.
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/master')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: 'ros-industrial/industrial_ci@master'
+        env:
+          ROS_DISTRO: rolling
+          ROS_REPO: testing
+          BEFORE_INSTALL_TARGET_DEPENDENCIES: 'sudo apt-get update'
+          NOT_TEST_BUILD: true
+          CLANG_TIDY: true
+          CLANG_TIDY_BASE_REF: ${{ github.base_ref || 'master' }}
