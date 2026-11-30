@@ -98,7 +98,7 @@ class TestHeartbeatTimeout(unittest.TestCase):
 
     def statusword_state(self):
         # CiA 402 state bits of the last statusword the drive sent (0x27 operation enabled,
-        # 0x07 quick stop active).
+        # 0x07 quick stop active, 0x40/0x60 switch on disabled).
         # spin_once() handles one message per call; take many, or the value goes stale.
         for _ in range(50):
             rclpy.spin_once(self.node, timeout_sec=0.01)
@@ -137,8 +137,10 @@ class TestHeartbeatTimeout(unittest.TestCase):
 
             inactive = State.PRIMARY_STATE_INACTIVE
             self.assertTrue(self.wait_for(lambda: self.hardware_state() == inactive, 5.0))
-            # Deactivation halts the drive, which is reachable again.
-            self.assertTrue(self.wait_for(lambda: self.statusword_state() == 0x07, 5.0))
+            # Deactivation halts the drive, which is reachable again. The quick stop option
+            # code (0x605A) decides whether it stays in quick stop or switches the voltage off.
+            halted = (0x07, 0x40, 0x60)
+            self.assertTrue(self.wait_for(lambda: self.statusword_state() in halted, 5.0))
         finally:
             self.node.destroy_subscription(sub)
 
