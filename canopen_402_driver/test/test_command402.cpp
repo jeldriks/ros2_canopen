@@ -285,6 +285,7 @@ protected:
   std::shared_ptr<ros2_canopen::Motor402> motor_;
   S::InternalState state_ = S::Switch_On_Disabled;
   uint16_t previous_cw_ = 0;
+  uint16_t sw_flags_ = 0;  // extra statusword bits, e.g. target reached
 
   void SetUp() override
   {
@@ -307,7 +308,7 @@ protected:
   void set_state(S::InternalState state)
   {
     state_ = state;
-    bridge_->set_statusword(statusword(state));
+    bridge_->set_statusword(statusword(state) | sw_flags_);
     motor_->handleRead();
   }
 
@@ -333,6 +334,16 @@ protected:
     }
     EXPECT_FALSE(fault_returns) << "the drive never got a fault reset";
     return result.get();
+  }
+
+  // One PDO cycle for requests that return at once (halt only sets the controlword).
+  void cycle()
+  {
+    motor_->handleWrite();
+    uint16_t cw = bridge_->controlword();
+    S::InternalState next = drive_reacts(state_, previous_cw_, cw);
+    previous_cw_ = cw;
+    set_state(next);
   }
 };
 }  // namespace
@@ -364,4 +375,37 @@ TEST_F(Motor402Drive, RejectsModesWithoutSupportedDriveModesBit)
   ASSERT_TRUE(run([this] { return motor_->handleInit(); }));
   EXPECT_TRUE(motor_->isModeSupported(1));
   for (uint16_t mode : {0, 33}) EXPECT_FALSE(motor_->isModeSupported(mode)) << mode;
+}
+
+// Quick Stop Active has no transition to Switched On. Once the quick stop reached standstill,
+// disable switches the voltage off (transition 12) instead of failing.
+TEST_F(Motor402Drive, DisableFromQuickStopSwitchesVoltageOffAtStandstill)
+{
+  ASSERT_TRUE(run([this] { return motor_->handleInit(); }));
+  ASSERT_TRUE(motor_->handleHalt());
+  cycle();
+  ASSERT_EQ(state_, S::Quick_Stop_Active);
+  sw_flags_ = 1 << S::SW_Target_reached;
+  set_state(state_);
+  EXPECT_TRUE(run([this] { return motor_->handleDisable(); }));
+  EXPECT_EQ(state_, S::Switch_On_Disabled);
+}
+
+// Disable voltage would cut a quick stop that is still braking: without standstill, disable
+// fails and the drive keeps braking.
+TEST_F(Motor402Drive, DisableDoesNotCutARunningQuickStop)
+{
+  ASSERT_TRUE(run([this] { return motor_->handleInit(); }));
+  ASSERT_TRUE(motor_->handleHalt());
+  cycle();
+  ASSERT_EQ(state_, S::Quick_Stop_Active);
+  EXPECT_FALSE(run([this] { return motor_->handleDisable(); }));
+  EXPECT_EQ(state_, S::Quick_Stop_Active);
+}
+
+// A drive in Switch On Disabled has its power stage off already: disable must not energize it.
+TEST_F(Motor402Drive, DisableLeavesAnAlreadyDisabledDriveAlone)
+{
+  EXPECT_TRUE(run([this] { return motor_->handleDisable(); }));
+  EXPECT_EQ(state_, S::Switch_On_Disabled);
 }

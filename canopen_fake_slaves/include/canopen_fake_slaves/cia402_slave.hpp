@@ -595,6 +595,18 @@ protected:
     clear_status_bit(SW_Fault);
     clear_status_bit(SW_Quick_stop);
     clear_status_bit(SW_Switch_on_disabled);
+    set_status_bit(SW_Target_reached);  // the fake stops instantly
+    // Quick stop option code 0..4: after stopping, the drive switches the voltage off on its
+    // own (transition 12). 5..8 or no 0x605A: it stays in Quick Stop Active.
+    int16_t option = 5;
+    try
+    {
+      option = (*this)[0x605A][0];
+    }
+    catch (const std::exception &)
+    {
+    }
+    if (option >= 0 && option <= 4) set_switch_on_disabled();
   }
 
   void set_fault()
