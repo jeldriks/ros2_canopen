@@ -253,7 +253,7 @@ protected:
         {
           MotionGenerator gen(profile_accerlation, profile_speed, actual_position);
 
-          while (!gen.getFinished())
+          while (!gen.getFinished() && state.load() == InternalState::Operation_Enable)
           {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             actual_position = gen.update(target_position);
@@ -262,6 +262,8 @@ protected:
             (*this)[CiaRegister::ActualVelocity][0] = (int32_t)(actual_speed * 1000);
           }
         }
+        // quick stop, fault or disable: the move ends where it is
+        if (state.load() != InternalState::Operation_Enable) break;
         RCLCPP_INFO(
           rclcpp::get_logger("cia402_slave"), "Reached target position %f", actual_position);
         clear_status_bit(SW_Operation_mode_specific0);
@@ -371,13 +373,15 @@ protected:
           this->TpdoEvent(1);
         }
 
-        while ((std::abs(actual_position - target_position) > 0.001) && (rclcpp::ok()))
+        while ((std::abs(actual_position - target_position) > 0.001) &&
+               (state.load() == InternalState::Operation_Enable) && (rclcpp::ok()))
         {
           std::this_thread::sleep_for(std::chrono::milliseconds(1));
           actual_position += position_increment;
           (*this)[CiaRegister::ActualPosition][0] = static_cast<int32_t>(actual_position * 1000);
           (*this)[CiaRegister::ActualVelocity][0] = static_cast<int32_t>(position_increment * 1000);
         }
+        if (state.load() != InternalState::Operation_Enable) break;
 
         actual_position = target_position;
 
@@ -595,6 +599,18 @@ protected:
     clear_status_bit(SW_Fault);
     clear_status_bit(SW_Quick_stop);
     clear_status_bit(SW_Switch_on_disabled);
+    set_status_bit(SW_Target_reached);  // the fake stops instantly
+    // Quick stop option code 0..4: after stopping, the drive switches the voltage off on its
+    // own (transition 12). 5..8 or no 0x605A: it stays in Quick Stop Active.
+    int16_t option = 5;
+    try
+    {
+      option = (*this)[0x605A][0];
+    }
+    catch (const std::exception &)
+    {
+    }
+    if (option >= 0 && option <= 4) set_switch_on_disabled();
   }
 
   void set_fault()
