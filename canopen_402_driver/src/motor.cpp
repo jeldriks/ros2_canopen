@@ -123,6 +123,28 @@ bool Motor402::switchMode(uint16_t mode)
 
   if (!switchState(switching_state_)) return false;
 
+  // A target object keeps the value it had when its mode was last left, and the drive
+  // acts on it as soon as it enters that mode again, before a new target is written.
+  // Seed it with a target that holds the motor where it is.
+  switch (mode)
+  {
+    case MotorBase::Cyclic_Synchronous_Position:
+      driver->universal_set_value<int32_t>(
+        get_channel_index(0x607A), 0x0,
+        driver->universal_get_value<int32_t>(get_channel_index(0x6064), 0x0));
+      break;
+    case MotorBase::Profiled_Velocity:
+    case MotorBase::Cyclic_Synchronous_Velocity:
+      driver->universal_set_value<int32_t>(get_channel_index(0x60FF), 0x0, 0);
+      break;
+    case MotorBase::Profiled_Torque:
+    case MotorBase::Cyclic_Synchronous_Torque:
+      driver->universal_set_value<int16_t>(get_channel_index(0x6071), 0x0, 0);
+      break;
+    default:  // the other modes need a new target or a trigger bit to move
+      break;
+  }
+
   driver->universal_set_value<int8_t>(get_channel_index(op_mode_index), 0x0, mode);
 
   bool okay = false;
