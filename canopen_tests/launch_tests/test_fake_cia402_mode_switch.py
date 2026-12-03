@@ -213,3 +213,17 @@ class TestModeSwitch(unittest.TestCase):
         # where it is, not finish the move to the last target
         self.dev.trigger("init")
         self.assertEqual(self.dev.sdo_read(TARGET_POSITION, 0), here & 0xFFFFFFFF)
+
+    def test_4_switching_into_the_current_mode_succeeds(self):
+        # a ros2_control controller deactivated and activated again on the same command
+        # interface asks for the mode the drive is already in
+        self.dev.trigger("cyclic_position_mode")
+        deadline = time.monotonic() + 10.0
+        while self.dev.travel(0.3) != 0:   # init (test_3) may still be finishing its move
+            self.assertLess(time.monotonic(), deadline, "setup: the drive does not settle")
+        here = self.dev.position()
+        self.dev.trigger("cyclic_position_mode")
+        self.dev.trigger("cyclic_velocity_mode")
+        self.dev.trigger("cyclic_velocity_mode")
+        self.assertEqual(self.dev.travel(0.5), 0)
+        self.assertAlmostEqual(self.dev.position(), here, delta=1)
