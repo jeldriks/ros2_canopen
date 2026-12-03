@@ -123,27 +123,7 @@ bool Motor402::switchMode(uint16_t mode)
 
   if (!switchState(switching_state_)) return false;
 
-  // A target object keeps the value it had when its mode was last left, and the drive
-  // acts on it as soon as it enters that mode again, before a new target is written.
-  // Seed it with a target that holds the motor where it is.
-  switch (mode)
-  {
-    case MotorBase::Cyclic_Synchronous_Position:
-      driver->universal_set_value<int32_t>(
-        get_channel_index(0x607A), 0x0,
-        driver->universal_get_value<int32_t>(get_channel_index(0x6064), 0x0));
-      break;
-    case MotorBase::Profiled_Velocity:
-    case MotorBase::Cyclic_Synchronous_Velocity:
-      driver->universal_set_value<int32_t>(get_channel_index(0x60FF), 0x0, 0);
-      break;
-    case MotorBase::Profiled_Torque:
-    case MotorBase::Cyclic_Synchronous_Torque:
-      driver->universal_set_value<int16_t>(get_channel_index(0x6071), 0x0, 0);
-      break;
-    default:  // the other modes need a new target or a trigger bit to move
-      break;
-  }
+  seedModeTarget(mode);
 
   driver->universal_set_value<int8_t>(get_channel_index(op_mode_index), 0x0, mode);
 
@@ -196,6 +176,40 @@ bool Motor402::switchMode(uint16_t mode)
   if (!switchState(State402::Operation_Enable)) return false;
 
   return okay;
+}
+
+void Motor402::seedModeTarget(uint16_t mode)
+{
+  switch (mode)
+  {
+    case MotorBase::Cyclic_Synchronous_Position:
+      driver->universal_set_value<int32_t>(
+        get_channel_index(0x607A), 0x0,
+        driver->universal_get_value<int32_t>(get_channel_index(0x6064), 0x0));
+      break;
+    case MotorBase::Profiled_Velocity:
+    case MotorBase::Cyclic_Synchronous_Velocity:
+      driver->universal_set_value<int32_t>(get_channel_index(0x60FF), 0x0, 0);
+      break;
+    case MotorBase::Profiled_Torque:
+    case MotorBase::Cyclic_Synchronous_Torque:
+      driver->universal_set_value<int16_t>(get_channel_index(0x6071), 0x0, 0);
+      break;
+    default:  // the other modes need a new target or a trigger bit to move
+      break;
+  }
+}
+
+void Motor402::holdOnEnable()
+{
+  uint16_t mode;
+  {
+    std::scoped_lock lock(mode_mutex_);
+    // the selected mode would write its last target as soon as the drive is enabled
+    if (selected_mode_) selected_mode_->start();
+    mode = mode_id_;
+  }
+  seedModeTarget(mode);
 }
 
 bool Motor402::switchState(const State402::InternalState & target)
@@ -394,6 +408,9 @@ bool Motor402::handleInit()
     control_word_ = 0;
     start_fault_reset_ = true;
   }
+  // The drive enables in the mode it was left in (e.g. CSP before a motor power cut)
+  // before homing switches the mode: it must hold, not go back to the last target.
+  holdOnEnable();
   RCLCPP_INFO(rclcpp::get_logger("canopen_402_driver"), "Init: Enable");
   if (!switchState(State402::Operation_Enable))
   {
@@ -474,6 +491,7 @@ bool Motor402::handleRecover()
       return false;
     }
   }
+  holdOnEnable();
   if (!switchState(State402::Operation_Enable))
   {
     std::cout << "Could not enable motor" << std::endl;
@@ -490,6 +508,7 @@ bool Motor402::handleEnable()
     return false;
   }
   RCLCPP_INFO(rclcpp::get_logger("canopen_402_driver"), "Enable");
+  holdOnEnable();
   if (!switchState(State402::Operation_Enable))
   {
     std::cout << "Could not enable motor" << std::endl;

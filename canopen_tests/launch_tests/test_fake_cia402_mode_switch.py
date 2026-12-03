@@ -15,7 +15,8 @@
 """Switching cyclic modes must not act on the target left over from the last time.
 
 A target object (0x607A, 0x60FF) keeps its value while another mode runs, and the
-drive acts on it as soon as it enters that mode again. The fake slave does what a
+drive acts on it as soon as it enters that mode again, or is enabled in it again
+(init after a fault enables the drive in the mode it was left in). The fake slave does what a
 drive does: CSP moves to 0x607A, CSV integrates 0x60FF. Positions and velocities
 are compared in device units; the driver scales targets by 1000.
 """
@@ -39,6 +40,8 @@ from std_srvs.srv import Trigger
 
 DEVICE = "/test1/cia402_device_1/"
 POSITION_LIMITS = 0x607D
+TARGET_POSITION = 0x607A
+SLAVE = "/cia402_node_1/"
 
 
 @pytest.mark.rostest
@@ -65,7 +68,9 @@ class Device:
         self.joint_state = msg
 
     def call(self, name, srv_type, request, timeout=5.0, attempts=2):
-        client = self.node.create_client(srv_type, DEVICE + name)
+        if not name.startswith("/"):
+            name = DEVICE + name
+        client = self.node.create_client(srv_type, name)
         assert client.wait_for_service(timeout_sec=30.0), f"{name} not available"
         try:
             for _ in range(attempts):
@@ -101,6 +106,16 @@ class Device:
 
     def target(self, value):
         assert self.call("target", COTargetDouble, COTargetDouble.Request(target=value)).success
+
+    def sdo_read(self, index, subindex):
+        # the fake slave answers late now and then (SDO timeout 20 ms), e.g. right after
+        # init while it leaves homing: retry with a pause
+        for _ in range(5):
+            result = self.call("sdo_read", CORead, CORead.Request(index=index, subindex=subindex))
+            if result.success:
+                return result.data
+            time.sleep(0.2)
+        raise AssertionError(f"sdo_read {index:#x} failed")
 
     def sdo_write(self, index, subindex, value):
         request = COWrite.Request(index=index, subindex=subindex, data=value & 0xFFFFFFFF)
@@ -181,3 +196,20 @@ class TestModeSwitch(unittest.TestCase):
         self.dev.trigger("cyclic_velocity_mode")
         time.sleep(0.3)
         self.assertEqual(self.dev.travel(1.0), 0)
+
+    def test_3_init_after_a_fault_holds_in_the_mode_left_in(self):
+        # a slow interpolation period (read on mode entry), so the fault stops a move halfway
+        self.dev.sdo_write(0x60C2, 1, 250)
+        self.dev.trigger("cyclic_position_mode")
+        start = self.dev.position()
+        self.dev.target((start + 300) / 1000.0)
+        time.sleep(0.1)
+        # a fault (motor power cut) stops the axis short of its target, CSP stays selected
+        self.dev.trigger(SLAVE + "inject_fault")
+        time.sleep(0.3)
+        here = self.dev.position()
+        self.assertLess(here, start + 250, "setup: the fault must stop the move short")
+        # init enables the drive in CSP before it switches to homing: the drive must hold
+        # where it is, not finish the move to the last target
+        self.dev.trigger("init")
+        self.assertEqual(self.dev.sdo_read(TARGET_POSITION, 0), here & 0xFFFFFFFF)
