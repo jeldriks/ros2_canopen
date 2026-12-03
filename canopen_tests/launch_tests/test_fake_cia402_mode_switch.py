@@ -258,3 +258,17 @@ class TestModeSwitch(unittest.TestCase):
         # following error
         self.dev.trigger("cyclic_velocity_mode")
         self.assertEqual(self.dev.sdo_read(TARGET_POSITION, 0), demand & 0xFFFFFFFF)
+
+    def test_8_switching_into_the_current_mode_succeeds(self):
+        # a ros2_control controller deactivated and activated again on the same command
+        # interface asks for the mode the drive is already in
+        self.dev.trigger("cyclic_position_mode")
+        deadline = time.monotonic() + 10.0
+        while self.dev.travel(0.3) != 0:  # test_7's move may still be settling
+            self.assertLess(time.monotonic(), deadline, "setup: the drive does not settle")
+        here = self.dev.position()
+        self.dev.trigger("cyclic_position_mode")
+        self.dev.trigger("cyclic_velocity_mode")
+        self.dev.trigger("cyclic_velocity_mode")
+        self.assertEqual(self.dev.travel(0.5), 0)
+        self.assertAlmostEqual(self.dev.position(), here, delta=1)
