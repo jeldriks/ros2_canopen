@@ -729,14 +729,13 @@ bool NodeCanopen402Driver<NODETYPE>::set_operation_mode(uint16_t mode, uint8_t c
 
     if (!channels_[channel].motor) return false;
 
+    // Already in that mode (e.g. a controller deactivated and activated again
+    // on the same command interface): nothing to switch, not a failure.
     if (channels_[channel].motor->getMode() != mode)
     {
       return channels_[channel].motor->enterModeAndWait(mode);
     }
-    else
-    {
-      return false;
-    }
+    return true;
   }
   return false;
 }
