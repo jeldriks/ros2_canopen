@@ -285,6 +285,12 @@ private:
 
   bool switchMode(uint16_t mode);
   bool switchState(const State402::InternalState & target);
+  // A target object keeps its value while the drive is disabled, faulted, or in another
+  // mode, and the drive acts on it as soon as it is enabled in its mode. Seed it with a
+  // target that holds the motor where it is.
+  void seedModeTarget(uint16_t mode);
+  // Call before enabling: holds the motor in the mode the drive is in.
+  void holdOnEnable();
 
   std::atomic<uint16_t> status_word_{0};
   // 0 = Disable Voltage: the poll timer sends it before handleInit() sets a command.
