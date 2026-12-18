@@ -244,8 +244,6 @@ void NodeCanopenBaseDriver<NODETYPE>::deactivate(bool called_from_base)
   {
     poll_timer_->cancel();
   }
-  emcy_queue_.reset();
-  rpdo_queue_.reset();
   if (diagnostic_enabled_.load())
   {
     diagnostic_updater_->removeByName("diagnostic updater");
@@ -347,6 +345,7 @@ void NodeCanopenBaseDriver<NODETYPE>::remove_from_master()
   this->exec_->post(
     [this, prom]()
     {
+      std::scoped_lock<std::mutex> lock(this->driver_mutex_);
       this->driver_.reset();
       this->lely_driver_.reset();
       prom->set_value();
@@ -372,6 +371,7 @@ void NodeCanopenBaseDriver<NODETYPE>::nmt_listener()
     std::future<lely::canopen::NmtState> f;
     {
       std::scoped_lock<std::mutex> lock(this->driver_mutex_);
+      if (!this->lely_driver_) return;  // removed from the master by deactivate()
       f = this->lely_driver_->async_request_nmt();
     }
     while (f.wait_for(this->non_transmit_timeout_) != std::future_status::ready)
@@ -383,7 +383,7 @@ void NodeCanopenBaseDriver<NODETYPE>::nmt_listener()
       auto state = f.get();
       if (nmt_state_cb_)
       {
-        nmt_state_cb_(state, this->lely_driver_->get_id());
+        nmt_state_cb_(state, this->node_id_);
       }
       on_nmt(state);
     }
@@ -452,18 +452,13 @@ void NodeCanopenBaseDriver<NODETYPE>::rdpo_listener()
 template <class NODETYPE>
 void NodeCanopenBaseDriver<NODETYPE>::poll_timer_callback()
 {
-  for (int i = 0; i < 10; i++)
+  while (auto opt = emcy_queue_->try_pop())
   {
-    auto opt = emcy_queue_->try_pop();
-    if (!opt.has_value())
-    {
-      break;
-    }
     try
     {
       if (emcy_cb_)
       {
-        emcy_cb_(opt.value(), this->lely_driver_->get_id());
+        emcy_cb_(opt.value(), this->node_id_);
       }
       on_emcy(opt.value());
     }
@@ -473,18 +468,13 @@ void NodeCanopenBaseDriver<NODETYPE>::poll_timer_callback()
       break;
     }
   }
-  for (int i = 0; i < 10; i++)
+  while (auto opt = rpdo_queue_->try_pop())
   {
-    auto opt = rpdo_queue_->try_pop();
-    if (!opt.has_value())
-    {
-      break;
-    }
     try
     {
       if (rpdo_cb_)
       {
-        rpdo_cb_(opt.value(), this->lely_driver_->get_id());
+        rpdo_cb_(opt.value(), this->node_id_);
       }
       on_rpdo(opt.value());
     }
