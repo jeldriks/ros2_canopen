@@ -42,6 +42,7 @@ if(BUILD_TESTING)
     add_launch_test(launch_tests/test_heartbeat_timeout.py)
     add_launch_test(launch_tests/test_fake_cia402_csv.py)
     add_launch_test(launch_tests/test_fake_cia402_quick_stop.py)
+    add_launch_test(launch_tests/test_fake_cia402_mode_switch.py)
   endif()
 endif()
 
