@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""cia402 fake slave quick stop: the quick stop option code (0x605A) decides the end state.
+"""cia402 fake slave quick stop: it stops a move, the option code (0x605A) decides the end state.
 
 The statusword (0x6041) is read from the slave's object dictionary.
 """
@@ -23,7 +23,7 @@ import time
 import unittest
 
 from ament_index_python import get_package_share_directory
-from canopen_interfaces.srv import CORead, COWrite
+from canopen_interfaces.srv import CORead, COTargetDouble, COWrite
 from launch import LaunchDescription
 from launch.actions import IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
@@ -35,6 +35,7 @@ from std_srvs.srv import Trigger
 
 DEVICE = "/test1/cia402_device_1/"
 STATUSWORD = 0x6041
+ACTUAL_POSITION = 0x6064
 QUICK_STOP_OPTION_CODE = 0x605A
 # CiA 402 states as (statusword mask, value)
 OPERATION_ENABLED = (0x6F, 0x27)
@@ -105,10 +106,21 @@ class TestQuickStop(unittest.TestCase):
         return self.call(name, Trigger, Trigger.Request()).success
 
     @classmethod
-    def statusword(cls):
-        request = CORead.Request(index=STATUSWORD, subindex=0)
-        res = cls.call(DEVICE + "sdo_read", CORead, request)
+    def read(cls, index):
+        res = cls.call(DEVICE + "sdo_read", CORead, CORead.Request(index=index, subindex=0))
         return res.data if res.success else None
+
+    @classmethod
+    def statusword(cls):
+        return cls.read(STATUSWORD)
+
+    def position(self):
+        for _ in range(5):  # an SDO read can time out now and then
+            value = self.read(ACTUAL_POSITION)
+            if value is not None:
+                return value
+            time.sleep(0.1)
+        raise AssertionError("actual position not readable")
 
     def wait_state(self, expected, timeout=5.0):
         mask, value = expected
@@ -137,3 +149,21 @@ class TestQuickStop(unittest.TestCase):
         self.wait_state(QUICK_STOP_AT_STANDSTILL)
         time.sleep(1.0)
         self.wait_state(QUICK_STOP_AT_STANDSTILL, timeout=0.5)
+
+    def test_3_quick_stop_stops_a_running_move(self):
+        self.assertTrue(self.trigger(DEVICE + "recover"))
+        self.wait_state(OPERATION_ENABLED)
+        self.assertTrue(self.trigger(DEVICE + "position_mode"))
+        start = self.position()
+        # far enough to take seconds at the profile velocity from bus.yml
+        target = COTargetDouble.Request(target=start / 1000.0 + 5.0)
+        self.assertTrue(self.call(DEVICE + "target", COTargetDouble, target).success)
+        deadline = time.monotonic() + 5.0
+        while self.position() == start:
+            self.assertLess(time.monotonic(), deadline, "setup: the slave does not move")
+            time.sleep(0.05)
+        self.assertTrue(self.trigger(DEVICE + "halt"))
+        self.wait_state(QUICK_STOP_AT_STANDSTILL)
+        stopped_at = self.position()
+        time.sleep(0.5)
+        self.assertEqual(self.position(), stopped_at)
