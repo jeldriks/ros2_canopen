@@ -12,6 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
+import sys
 import yaml
 import argparse
 
@@ -29,27 +30,33 @@ def main():
     with open(args.input_file) as input:
         cfg = yaml.load(input, yaml.FullLoader)
 
-    master = {}
-    if "master" not in cfg:
-        print("Found no master.")
-        return
-    else:
-        master = cfg["master"]
+    def fail(reason):
+        sys.exit(f"cogen: {args.input_file}: {reason}")
 
-    nodes = {}
+    if not isinstance(cfg, dict):
+        fail("must be a mapping with 'master' and 'nodes' entries")
+    if "master" not in cfg:
+        fail("no 'master' entry")
+    master = cfg["master"]
+
     if "nodes" not in cfg:
-        print("Found no nodes entry.")
-        return
-    else:
-        nodes = cfg["nodes"]
+        fail("no 'nodes' entry; list the slave devices below 'nodes:'")
+    nodes = cfg["nodes"]
+    if nodes is None:
+        fail("'nodes' is empty; list the slave devices below 'nodes:'")
+    if not isinstance(nodes, dict):
+        fail("'nodes' must be a mapping of device names (no '-' before each name)")
+    for node_name, node in nodes.items():
+        if node is not None and not isinstance(node, dict):
+            fail(f"node '{node_name}' must be a mapping")
 
     options = {}
     if "options" in cfg:
         options = cfg["options"]
 
-    defaults = {}
-    if "defaults" in cfg:
-        defaults = cfg["defaults"]
+    defaults = cfg.get("defaults") or {}
+    if not isinstance(defaults, dict):
+        fail("'defaults' must be a mapping")
 
     # a node's own entries override the defaults; an empty node gets only the defaults
     for node_name in nodes:
