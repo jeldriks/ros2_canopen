@@ -14,6 +14,8 @@
 
 #ifndef CIA402_SLAVE_HPP
 #define CIA402_SLAVE_HPP
+#include <lely/co/emcy.hpp>
+#include <lely/co/nmt.hpp>
 #include <lely/coapp/slave.hpp>
 #include <lely/ev/co_task.hpp>
 #include <lely/ev/loop.hpp>
@@ -530,6 +532,8 @@ protected:
         if (fault_reset_edge)
         {
           set_switch_on_disabled();
+          // EMCY 0x0000 (error reset) and 0x1001 = 0, CiA 301. CONMT wraps the same C object.
+          if (auto emcy = reinterpret_cast<CONMT *>(this->nmt())->getEmcy()) emcy->clear();
         }
         break;
       default:
@@ -965,6 +969,11 @@ public:
   {
     RCLCPP_WARN(rclcpp::get_logger("cia402_slave"), "Injected fault");
     set_fault();
+    {
+      // Lely expects its node lock for Error(); a posted task does not hold it.
+      std::scoped_lock<util::BasicLockable> node_lock(*this);
+      this->Error(0x1000, 0x01);  // generic error: EMCY and 0x1001 bit 0 (CiA 301)
+    }
     std::scoped_lock<std::mutex> lock(w_mutex);
     (*this)[CiaRegister::StatusWord][0] = status_word;
     this->TpdoEvent(1);
