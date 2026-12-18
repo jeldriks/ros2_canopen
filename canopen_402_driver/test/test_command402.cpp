@@ -403,9 +403,30 @@ TEST_F(Motor402Drive, DisableDoesNotCutARunningQuickStop)
   EXPECT_EQ(state_, S::Quick_Stop_Active);
 }
 
-// A drive in Switch On Disabled has its power stage off already: disable must not energize it.
+// With quick stop option codes 0..4 the drive goes on to Switch On Disabled on its own, and it
+// need not report target reached on the way.
+TEST_F(Motor402Drive, DisableSucceedsWhenTheDriveLeavesQuickStopOnItsOwn)
+{
+  ASSERT_TRUE(run([this] { return motor_->handleInit(); }));
+  ASSERT_TRUE(motor_->handleHalt());
+  cycle();
+  ASSERT_EQ(state_, S::Quick_Stop_Active);
+  auto result = std::async(std::launch::async, [this] { return motor_->handleDisable(); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  set_state(S::Switch_On_Disabled);
+  ASSERT_EQ(result.wait_for(std::chrono::seconds(1)), std::future_status::ready);
+  EXPECT_TRUE(result.get());
+}
+
+// Below Switched On the power stage is off already: disable must not energize the drive.
+// From Ready To Switch On, walking up to Switched On (transition 3) would.
 TEST_F(Motor402Drive, DisableLeavesAnAlreadyDisabledDriveAlone)
 {
-  EXPECT_TRUE(run([this] { return motor_->handleDisable(); }));
-  EXPECT_EQ(state_, S::Switch_On_Disabled);
+  for (S::InternalState state : {S::Switch_On_Disabled, S::Ready_To_Switch_On})
+  {
+    set_state(state);
+    EXPECT_TRUE(motor_->handleDisable()) << state;
+    cycle();
+    EXPECT_NE(state_, S::Switched_On) << state;
+  }
 }

@@ -551,9 +551,12 @@ bool Motor402::handleDisable()
   {
     // Quick Stop Active has no transition to Switched On; disable voltage (transition 12)
     // leads to Switch On Disabled. It would cut a running quick-stop ramp, so wait until
-    // the drive reports standstill (target reached) first.
+    // the drive reports standstill (target reached) first, or leaves the state on its own
+    // (quick stop option codes 0..4).
     const auto deadline = std::chrono::steady_clock::now() + state_switch_timeout_;
-    while (!(status_word_ & (1 << State402::SW_Target_reached)))
+    while (
+      state_handler_.getState() == State402::Quick_Stop_Active &&
+      !(status_word_ & (1 << State402::SW_Target_reached)))
     {
       if (std::chrono::steady_clock::now() > deadline)
       {
