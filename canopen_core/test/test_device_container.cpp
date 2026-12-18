@@ -75,6 +75,7 @@ public:
   FRIEND_TEST(DeviceContainerTest, test_load_driver_bad_no_id);
   FRIEND_TEST(DeviceContainerTest, test_load_driver_bad_no_package);
   FRIEND_TEST(DeviceContainerTest, test_load_driver_bad_no_driver);
+  FRIEND_TEST(DeviceContainerTest, test_load_driver_named_like_master);
   FRIEND_TEST(DeviceContainerTest, test_load_manager_no_lifecycle);
   FRIEND_TEST(DeviceContainerTest, test_load_manager_lifecycle);
   FRIEND_TEST(DeviceContainerTest, test_configure_good);
@@ -684,6 +685,28 @@ TEST_F(DeviceContainerTest, test_load_driver_good)
       {
         device_container->registered_drivers_[2] =
           std::static_pointer_cast<ros2_canopen::CanopenDriverInterface>(driver);
+        return true;
+      });
+  EXPECT_CALL(*device_container, add_node_to_executor(_));
+  EXPECT_CALL(*driver, init());
+  EXPECT_TRUE(device_container->load_drivers());
+}
+
+TEST_F(DeviceContainerTest, test_load_driver_named_like_master)
+{
+  // Only the device named exactly "master" is the master; master_gripper is a driver.
+  std::string file_name("bus_configs/good_master_and_master_named_driver.yml");
+  device_container->config_ = std::make_shared<ConfigurationManager>(file_name);
+  device_container->config_->init_config();
+  device_container->can_master_id_ = 1;
+  auto driver = std::make_shared<MockCanopenDriver>("master_gripper");
+
+  EXPECT_CALL(*device_container, load_drivers());
+  EXPECT_CALL(*device_container, load_component(_, _, 4, "master_gripper", _, _, _))
+    .WillOnce(
+      [this, driver](auto &&...) -> bool
+      {
+        device_container->registered_drivers_[4] = driver;
         return true;
       });
   EXPECT_CALL(*device_container, add_node_to_executor(_));
