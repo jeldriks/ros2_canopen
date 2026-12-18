@@ -1,0 +1,142 @@
+//    Copyright 2026 ros2_canopen contributors
+//
+//    Licensed under the Apache License, Version 2.0 (the "License");
+//    you may not use this file except in compliance with the License.
+//    You may obtain a copy of the License at
+//
+//        http://www.apache.org/licenses/LICENSE-2.0
+//
+//    Unless required by applicable law or agreed to in writing, software
+//    distributed under the License is distributed on an "AS IS" BASIS,
+//    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//    See the License for the specific language governing permissions and
+//    limitations under the License.
+
+#include <gtest/gtest.h>
+#include <functional>
+#include <lely/ev/loop.hpp>
+#include <lely/io2/posix/poll.hpp>
+#include <lely/io2/sys/io.hpp>
+#include <lely/io2/sys/timer.hpp>
+#include <lely/io2/vcan.hpp>
+#include <thread>
+#include "canopen_base_driver/lely_driver_bridge.hpp"
+
+namespace
+{
+struct TestBridge : ros2_canopen::LelyDriverBridge
+{
+  using ros2_canopen::LelyDriverBridge::LelyDriverBridge;
+  using ros2_canopen::LelyDriverBridge::running;
+  using ros2_canopen::LelyDriverBridge::sdo_cond;
+  using ros2_canopen::LelyDriverBridge::sdo_mutex;
+};
+
+// True if the future is already ready and holds an SdoError.
+template <typename T>
+bool holds_sdo_error(std::future<T> f)
+{
+  if (f.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+  {
+    return false;
+  }
+  try
+  {
+    f.get();
+  }
+  catch (const lely::canopen::SdoError &)
+  {
+    return true;
+  }
+  return false;
+}
+
+// True if the SDO call returns within 1 s. A call still blocked then is released, so a failing
+// test does not hang the test binary.
+bool returns_within_1s(TestBridge & bridge, const std::function<void()> & call)
+{
+  std::promise<void> done;
+  std::thread t(
+    [&]
+    {
+      try
+      {
+        call();
+      }
+      catch (const lely::canopen::SdoError &)
+      {
+      }
+      done.set_value();
+    });
+  bool returned = done.get_future().wait_for(std::chrono::seconds(1)) == std::future_status::ready;
+  if (!returned)
+  {
+    std::scoped_lock<std::mutex> lck(bridge.sdo_mutex);
+    bridge.running = false;
+    bridge.sdo_cond.notify_all();
+  }
+  t.join();
+  return returned;
+}
+
+// A master on a virtual CAN bus without a slave: Boot() never produces an OnBoot().
+class LelyDriverBridgeBoot : public ::testing::Test
+{
+protected:
+  lely::io::IoGuard io_guard_;
+  lely::io::Context ctx_;
+  lely::io::Poll poll_{ctx_};
+  lely::ev::Loop loop_{poll_.get_poll()};
+  lely::ev::Executor exec_{loop_.get_executor()};
+  lely::io::Timer timer_{poll_, exec_, CLOCK_MONOTONIC};
+  lely::io::VirtualCanController ctrl_{timer_.get_clock()};
+  lely::io::VirtualCanChannel chan_{ctx_, exec_};
+  std::unique_ptr<lely::canopen::AsyncMaster> master_;
+  std::unique_ptr<TestBridge> bridge_;
+
+  void SetUp() override
+  {
+    chan_.open(ctrl_);
+    master_ = std::make_unique<lely::canopen::AsyncMaster>(timer_, chan_, "master.dcf", "", 1);
+    bridge_ = std::make_unique<TestBridge>(exec_, *master_, 2, "test", "master.dcf", "");
+  }
+
+  void TearDown() override
+  {
+    bridge_.reset();
+    master_.reset();
+  }
+};
+}  // namespace
+
+// An SDO of a type the bridge cannot convert (VISIBLE_STRING) must fail and free the SDO path.
+TEST_F(LelyDriverBridgeBoot, UnsupportedTypeSdoFailsAndReleasesNextSdo)
+{
+  TestBridge types(exec_, *master_, 3, "types", "slave_types.eds", "");
+  EXPECT_TRUE(holds_sdo_error(types.async_sdo_read({0x2000, 0, 0})));
+  EXPECT_TRUE(returns_within_1s(
+    types,
+    [&] {
+      EXPECT_TRUE(holds_sdo_error(types.async_sdo_write({0x2000, 0, 0})));
+    }));
+  EXPECT_TRUE(returns_within_1s(types, [&] { types.async_sdo_write({0x1017, 0, 100}); }));
+}
+
+// The master was never started, so Lely refuses the typed SDO (NO_SDO) when it is submitted.
+TEST_F(LelyDriverBridgeBoot, RefusedTypedSdoWriteFailsAndReleasesNextSdo)
+{
+  std::future<bool> f;
+  EXPECT_NO_THROW(f = bridge_->async_sdo_write_typed<uint16_t>(0x1017, 0, 100));
+  EXPECT_TRUE(f.valid() && holds_sdo_error(std::move(f)));
+  EXPECT_TRUE(
+    returns_within_1s(*bridge_, [&] { bridge_->async_sdo_write_typed<uint16_t>(0x1017, 0, 1); }));
+}
+
+TEST_F(LelyDriverBridgeBoot, RefusedTypedSdoReadFailsAndReleasesNextSdo)
+{
+  std::future<uint16_t> f;
+  EXPECT_NO_THROW(f = bridge_->async_sdo_read_typed<uint16_t>(0x1017, 0));
+  EXPECT_TRUE(f.valid() && holds_sdo_error(std::move(f)));
+  EXPECT_TRUE(
+    returns_within_1s(*bridge_, [&] { bridge_->async_sdo_read_typed<uint16_t>(0x1017, 0); }));
+}
