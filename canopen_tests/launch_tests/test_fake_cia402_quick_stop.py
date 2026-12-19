@@ -36,6 +36,7 @@ from std_srvs.srv import Trigger
 DEVICE = "/test1/cia402_device_1/"
 STATUSWORD = 0x6041
 ACTUAL_POSITION = 0x6064
+ACTUAL_VELOCITY = 0x606C
 QUICK_STOP_OPTION_CODE = 0x605A
 # CiA 402 states as (statusword mask, value)
 OPERATION_ENABLED = (0x6F, 0x27)
@@ -155,8 +156,8 @@ class TestQuickStop(unittest.TestCase):
         self.wait_state(OPERATION_ENABLED)
         self.assertTrue(self.trigger(DEVICE + "position_mode"))
         start = self.position()
-        # far enough to take seconds at the profile velocity from bus.yml
-        target = COTargetDouble.Request(target=start / 1000.0 + 5.0)
+        # about 20 s at the profile velocity from bus.yml: without the stop it still runs below
+        target = COTargetDouble.Request(target=start / 1000.0 + 20.0)
         self.assertTrue(self.call(DEVICE + "target", COTargetDouble, target).success)
         deadline = time.monotonic() + 5.0
         while self.position() == start:
@@ -167,3 +168,4 @@ class TestQuickStop(unittest.TestCase):
         stopped_at = self.position()
         time.sleep(0.5)
         self.assertEqual(self.position(), stopped_at)
+        self.assertEqual(self.read(ACTUAL_VELOCITY), 0)

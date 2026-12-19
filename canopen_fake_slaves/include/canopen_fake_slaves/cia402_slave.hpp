@@ -240,9 +240,11 @@ protected:
       if (target_position != actual_position)
       {
         clear_status_bit(SW_Operation_mode_specific0);
-        clear_status_bit(SW_Target_reached);
         {
           std::scoped_lock<std::mutex> lock(w_mutex);
+          // a quick stop that came first keeps its standstill bit
+          if (state.load() == InternalState::Operation_Enable)
+            status_word &= ~(1U << SW_Target_reached);
           (*this)[CiaRegister::StatusWord][0] = status_word;
           this->TpdoEvent(1);
         }
@@ -263,7 +265,11 @@ protected:
           }
         }
         // quick stop, fault or disable: the move ends where it is
-        if (state.load() != InternalState::Operation_Enable) break;
+        if (state.load() != InternalState::Operation_Enable)
+        {
+          (*this)[CiaRegister::ActualVelocity][0] = static_cast<int32_t>(0);
+          break;
+        }
         RCLCPP_INFO(
           rclcpp::get_logger("cia402_slave"), "Reached target position %f", actual_position);
         clear_status_bit(SW_Operation_mode_specific0);
@@ -366,9 +372,11 @@ protected:
         double position_delta = target_position - actual_position;
         double position_increment = position_delta / 20;
         clear_status_bit(SW_Operation_mode_specific0);
-        clear_status_bit(SW_Target_reached);
         {
           std::scoped_lock<std::mutex> lock(w_mutex);
+          // a quick stop that came first keeps its standstill bit
+          if (state.load() == InternalState::Operation_Enable)
+            status_word &= ~(1U << SW_Target_reached);
           (*this)[CiaRegister::StatusWord][0] = status_word;
           this->TpdoEvent(1);
         }
@@ -381,7 +389,11 @@ protected:
           (*this)[CiaRegister::ActualPosition][0] = static_cast<int32_t>(actual_position * 1000);
           (*this)[CiaRegister::ActualVelocity][0] = static_cast<int32_t>(position_increment * 1000);
         }
-        if (state.load() != InternalState::Operation_Enable) break;
+        if (state.load() != InternalState::Operation_Enable)
+        {
+          (*this)[CiaRegister::ActualVelocity][0] = static_cast<int32_t>(0);
+          break;
+        }
 
         actual_position = target_position;
 
@@ -427,6 +439,7 @@ protected:
       std::this_thread::sleep_for(
         std::chrono::milliseconds(((int32_t)(control_cycle_period_d * 1000.0))));
     }
+    (*this)[CiaRegister::ActualVelocity][0] = static_cast<int32_t>(0);
     RCLCPP_INFO(rclcpp::get_logger("cia402_slave"), "Leaving run_profile_velocity_mode");
   }
 
