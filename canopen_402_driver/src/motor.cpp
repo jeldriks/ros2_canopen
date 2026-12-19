@@ -123,6 +123,8 @@ bool Motor402::switchMode(uint16_t mode)
 
   if (!switchState(switching_state_)) return false;
 
+  if (!seedModeTarget(mode)) return false;
+
   driver->universal_set_value<int8_t>(get_channel_index(op_mode_index), 0x0, mode);
 
   bool okay = false;
@@ -174,6 +176,89 @@ bool Motor402::switchMode(uint16_t mode)
   if (!switchState(State402::Operation_Enable)) return false;
 
   return okay;
+}
+
+bool Motor402::readModeOfOperation(int8_t & mode)
+{
+  // mode_id_ comes from the PDO copy of 0x6061, which holds the EDS default until the first
+  // TPDO, or from universal_get_value(), which returns the old value after a failed SDO read.
+  try
+  {
+    if (driver->sync_sdo_read_typed<int8_t>(
+          get_channel_index(op_mode_display_index), 0x0, mode,
+          std::chrono::duration_cast<std::chrono::milliseconds>(state_switch_timeout_)))
+    {
+      return true;
+    }
+  }
+  catch (const std::exception & e)
+  {
+    RCLCPP_ERROR(rclcpp::get_logger("canopen_402_driver"), "%s", e.what());
+  }
+  RCLCPP_ERROR(
+    rclcpp::get_logger("canopen_402_driver"), "Could not read the mode of operation (channel %u).",
+    channel_);
+  return false;
+}
+
+bool Motor402::seedModeTarget(uint16_t mode)
+{
+  // A target object that is not in an RPDO is written by SDO. A failed SDO request returns
+  // false or throws, depending on where it fails: both leave the old target on the drive.
+  bool seeded = true;
+  try
+  {
+    switch (mode)
+    {
+      case MotorBase::Cyclic_Synchronous_Position:
+      {
+        // The PDO copy of 0x6064 holds the EDS default until the first TPDO, and
+        // universal_get_value() returns it after a failed SDO read: ask the drive.
+        int32_t position;
+        seeded = driver->sync_sdo_read_typed<int32_t>(
+                   get_channel_index(0x6064), 0x0, position,
+                   std::chrono::duration_cast<std::chrono::milliseconds>(state_switch_timeout_)) &&
+                 driver->universal_set_value<int32_t>(get_channel_index(0x607A), 0x0, position);
+        break;
+      }
+      case MotorBase::Profiled_Velocity:
+      case MotorBase::Cyclic_Synchronous_Velocity:
+        seeded = driver->universal_set_value<int32_t>(get_channel_index(0x60FF), 0x0, 0);
+        break;
+      case MotorBase::Profiled_Torque:
+      case MotorBase::Cyclic_Synchronous_Torque:
+        seeded = driver->universal_set_value<int16_t>(get_channel_index(0x6071), 0x0, 0);
+        break;
+      default:  // the other modes need a new target or a trigger bit to move
+        break;
+    }
+  }
+  catch (const std::exception & e)
+  {
+    RCLCPP_ERROR(rclcpp::get_logger("canopen_402_driver"), "%s", e.what());
+    seeded = false;
+  }
+  if (!seeded)
+  {
+    RCLCPP_ERROR(
+      rclcpp::get_logger("canopen_402_driver"),
+      "Could not seed the target that holds the motor in mode %d (channel %u).", mode, channel_);
+  }
+  return seeded;
+}
+
+bool Motor402::holdOnEnable()
+{
+  // Already enabled: nothing is switched on, and a new target would jolt a running axis.
+  if (state_handler_.getState() == State402::Operation_Enable) return true;
+  {
+    std::scoped_lock lock(mode_mutex_);
+    // the selected mode would write its last target as soon as the drive is enabled
+    if (selected_mode_) selected_mode_->start();
+  }
+  // the drive enables in the mode it reports, which mode_id_ may not know yet
+  int8_t mode;
+  return readModeOfOperation(mode) && seedModeTarget(mode);
 }
 
 bool Motor402::switchState(const State402::InternalState & target)
@@ -372,6 +457,9 @@ bool Motor402::handleInit()
     control_word_ = 0;
     start_fault_reset_ = true;
   }
+  // The drive enables in the mode it was left in (e.g. CSP before a motor power cut)
+  // before homing switches the mode: it must hold, not go back to the last target.
+  if (!holdOnEnable()) return false;
   RCLCPP_INFO(rclcpp::get_logger("canopen_402_driver"), "Init: Enable");
   if (!switchState(State402::Operation_Enable))
   {
@@ -452,6 +540,7 @@ bool Motor402::handleRecover()
       return false;
     }
   }
+  if (!holdOnEnable()) return false;
   if (!switchState(State402::Operation_Enable))
   {
     std::cout << "Could not enable motor" << std::endl;
@@ -468,6 +557,7 @@ bool Motor402::handleEnable()
     return false;
   }
   RCLCPP_INFO(rclcpp::get_logger("canopen_402_driver"), "Enable");
+  if (!holdOnEnable()) return false;
   if (!switchState(State402::Operation_Enable))
   {
     std::cout << "Could not enable motor" << std::endl;
