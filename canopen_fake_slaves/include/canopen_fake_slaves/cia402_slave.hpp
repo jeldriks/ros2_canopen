@@ -14,6 +14,8 @@
 
 #ifndef CIA402_SLAVE_HPP
 #define CIA402_SLAVE_HPP
+#include <lely/co/emcy.hpp>
+#include <lely/co/nmt.hpp>
 #include <lely/coapp/slave.hpp>
 #include <lely/ev/co_task.hpp>
 #include <lely/ev/loop.hpp>
@@ -24,10 +26,10 @@
 #include <lely/io2/sys/timer.hpp>
 
 #include <atomic>
-#include <cerrno>
 #include <cmath>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include "canopen_fake_slaves/base_slave.hpp"
 #include "canopen_fake_slaves/motion_generator.hpp"
@@ -255,7 +257,8 @@ protected:
         {
           MotionGenerator gen(profile_accerlation, profile_speed, actual_position);
 
-          while (!gen.getFinished() && state.load() == InternalState::Operation_Enable)
+          while (!gen.getFinished() && state.load() == InternalState::Operation_Enable &&
+                 operation_mode.load() == Profiled_Position)
           {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             actual_position = gen.update(target_position);
@@ -264,8 +267,10 @@ protected:
             (*this)[CiaRegister::ActualVelocity][0] = (int32_t)(actual_speed * 1000);
           }
         }
-        // quick stop, fault or disable: the move ends where it is
-        if (state.load() != InternalState::Operation_Enable)
+        // quick stop, fault, disable or a mode switch: the move ends where it is
+        if (
+          state.load() != InternalState::Operation_Enable ||
+          operation_mode.load() != Profiled_Position)
         {
           (*this)[CiaRegister::ActualVelocity][0] = static_cast<int32_t>(0);
           break;
@@ -531,6 +536,8 @@ protected:
         if (fault_reset_edge)
         {
           set_switch_on_disabled();
+          // EMCY 0x0000 (error reset) and 0x1001 = 0, CiA 301. CONMT wraps the same C object.
+          if (auto emcy = reinterpret_cast<CONMT *>(this->nmt())->getEmcy()) emcy->clear();
         }
         break;
       default:
@@ -719,39 +726,6 @@ protected:
         (*this)[0x6041][0] = status_word;
         this->TpdoEvent(1);
       }
-      if (profiled_position_mode.joinable())
-      {
-        RCLCPP_INFO(rclcpp::get_logger("cia402_slave"), "Joined profiled_position_mode thread.");
-        profiled_position_mode.join();
-      }
-      if (cyclic_position_mode.joinable())
-      {
-        RCLCPP_INFO(rclcpp::get_logger("cia402_slave"), "Joined cyclic_position_mode thread.");
-        cyclic_position_mode.join();
-      }
-      if (interpolated_position_mode.joinable())
-      {
-        RCLCPP_INFO(
-          rclcpp::get_logger("cia402_slave"), "Joined interpolated_position_mode thread.");
-        interpolated_position_mode.join();
-      }
-      if (homing_mode.joinable())
-      {
-        RCLCPP_INFO(
-          rclcpp::get_logger("cia402_slave"), "Joined interpolated_position_mode thread.");
-        homing_mode.join();
-      }
-      if (profiled_velocity_mode.joinable())
-      {
-        RCLCPP_INFO(
-          rclcpp::get_logger("cia402_slave"), "Joined interpolated_position_mode thread.");
-        profiled_velocity_mode.join();
-      }
-      if (cyclic_velocity_mode.joinable())
-      {
-        RCLCPP_INFO(rclcpp::get_logger("cia402_slave"), "Joined cyclic_velocity_mode thread.");
-        cyclic_velocity_mode.join();
-      }
       old_operation_mode.store(operation_mode.load());
       switch (operation_mode.load())
       {
@@ -779,37 +753,51 @@ protected:
     }
   }
 
+  /// Start a mode loop that first joins the previous ones: one mode loop runs at a time, and the
+  /// CANopen loop thread, which calls this, never waits for one to end (it must keep answering).
+  std::thread start_mode_thread(void (CIA402MockSlave::*run)())
+  {
+    std::vector<std::thread> previous;
+    for (std::thread * t :
+         {&profiled_position_mode, &cyclic_position_mode, &interpolated_position_mode, &homing_mode,
+          &profiled_velocity_mode, &cyclic_velocity_mode})
+    {
+      if (t->joinable()) previous.push_back(std::move(*t));
+    }
+    return std::thread(
+      [this, run, previous = std::move(previous)]() mutable
+      {
+        for (std::thread & t : previous) t.join();
+        (this->*run)();
+      });
+  }
+
   void start_sync_pos_mode()
   {
-    cyclic_position_mode = std::thread(std::bind(&CIA402MockSlave::run_cyclic_position_mode, this));
+    cyclic_position_mode = start_mode_thread(&CIA402MockSlave::run_cyclic_position_mode);
   }
 
   void start_sync_vel_mode()
   {
-    cyclic_velocity_mode = std::thread(std::bind(&CIA402MockSlave::run_cyclic_velocity_mode, this));
+    cyclic_velocity_mode = start_mode_thread(&CIA402MockSlave::run_cyclic_velocity_mode);
   }
 
   void start_profile_pos_mode()
   {
-    profiled_position_mode =
-      std::thread(std::bind(&CIA402MockSlave::run_profiled_position_mode, this));
+    profiled_position_mode = start_mode_thread(&CIA402MockSlave::run_profiled_position_mode);
   }
 
   void start_interpolated_pos_mode()
   {
     interpolated_position_mode =
-      std::thread(std::bind(&CIA402MockSlave::run_interpolated_position_mode, this));
+      start_mode_thread(&CIA402MockSlave::run_interpolated_position_mode);
   }
 
-  void start_homing_mode()
-  {
-    homing_mode = std::thread(std::bind(&CIA402MockSlave::run_homing_mode, this));
-  }
+  void start_homing_mode() { homing_mode = start_mode_thread(&CIA402MockSlave::run_homing_mode); }
 
   void start_profile_velocity_mode()
   {
-    profiled_velocity_mode =
-      std::thread(std::bind(&CIA402MockSlave::run_profile_velocity_mode, this));
+    profiled_velocity_mode = start_mode_thread(&CIA402MockSlave::run_profile_velocity_mode);
   }
 
   void on_quickstop_active()
@@ -966,6 +954,11 @@ public:
   {
     RCLCPP_WARN(rclcpp::get_logger("cia402_slave"), "Injected fault");
     set_fault();
+    {
+      // Lely expects its node lock for Error(); a posted task does not hold it.
+      std::scoped_lock<util::BasicLockable> node_lock(*this);
+      this->Error(0x1000, 0x01);  // generic error: EMCY and 0x1001 bit 0 (CiA 301)
+    }
     std::scoped_lock<std::mutex> lock(w_mutex);
     (*this)[CiaRegister::StatusWord][0] = status_word;
     this->TpdoEvent(1);
@@ -1065,11 +1058,8 @@ public:
           slave_->GetExecutor().post(
             [slave = slave_, applied]()
             {
-              // Logging can leave errno set (ENOTTY), which Lely's Loop::run() then throws.
-              const int errsv = errno;
               slave->inject_fault();
               applied->store(true);
-              errno = errsv;
             });
         }
         // Report success only once the fault is applied; a stopped loop never runs the task.
@@ -1080,7 +1070,10 @@ public:
         response->success = applied->load();
       });
 
-    loop.run();
+    // Loop::run() reports any errno a task left behind (e.g. ENOTTY from logging) as an error.
+    std::error_code ec;
+    loop.run(ec);
+    if (ec) RCLCPP_DEBUG(this->get_logger(), "CANopen loop ended: %s", ec.message().c_str());
     {
       // The slave and its loop end with this function; later service calls must not reach them.
       std::scoped_lock<std::mutex> lock(slave_mutex_);
