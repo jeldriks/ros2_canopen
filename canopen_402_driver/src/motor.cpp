@@ -109,6 +109,11 @@ bool Motor402::switchMode(uint16_t mode)
     return false;
   }
 
+  // Read before the handler is reset: a failed read leaves the old mode selected and steerable.
+  int8_t current_mode;
+  if (!readModeOfOperation(current_mode)) return false;
+
+  ModeSharedPtr previous_mode;
   {  // disable mode handler
     std::scoped_lock lock(mode_mutex_);
 
@@ -118,11 +123,28 @@ bool Motor402::switchMode(uint16_t mode)
       return true;
     }
 
-    selected_mode_.reset();
+    previous_mode.swap(selected_mode_);
   }
 
+  // The drive runs on in its current mode until 0x6061 shows the new one (halt is optional in
+  // csp/csv/cst), and switching_state_ can enable it there: stop the old motion first.
+  // An enabled drive in csp keeps its last demand, which already holds the axis
+  // (0x607A := 0x6064 would pull it back by the following error); one in cst keeps its
+  // torque (0x6071 := 0 would drop a held load).
+  const bool keeps_last_demand = state_handler_.getState() == State402::Operation_Enable &&
+                                 (current_mode == MotorBase::Cyclic_Synchronous_Position ||
+                                  current_mode == MotorBase::Cyclic_Synchronous_Torque);
+  if (!keeps_last_demand && !seedModeTarget(current_mode))
+  {
+    // the drive still has the old target: give the old mode back to its controller
+    std::scoped_lock lock(mode_mutex_);
+    selected_mode_ = previous_mode;
+    return false;
+  }
   if (!switchState(switching_state_)) return false;
 
+  // Known limit: on an enabled drive the axis may still brake on the stop target when 0x6064
+  // is read for the CSP seed, and CSP then pulls it back by the rest of its stopping distance.
   if (!seedModeTarget(mode)) return false;
 
   driver->universal_set_value<int8_t>(get_channel_index(op_mode_index), 0x0, mode);
@@ -173,6 +195,9 @@ bool Motor402::switchMode(uint16_t mode)
     }
   }
 
+  // A switching_state_ below Operation Enabled, a timed-out switch (0x6060 back to the old
+  // mode) or a fault while waiting leaves the drive disabled: hold it before enabling it.
+  if (!holdOnEnable()) return false;
   if (!switchState(State402::Operation_Enable)) return false;
 
   return okay;
