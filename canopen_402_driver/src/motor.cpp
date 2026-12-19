@@ -540,11 +540,14 @@ bool Motor402::handleDisable()
     return false;
   }
   const State402::InternalState state = state_handler_.getState();
-  // Below Switched On the power stage is already off; walking the drive up to Switched On
-  // would energize it.
+  // Below Switched On the power stage is already off: stay there instead of switching it on.
   if (state == State402::Switch_On_Disabled || state == State402::Ready_To_Switch_On)
   {
     RCLCPP_INFO(rclcpp::get_logger("canopen_402_driver"), "Disable: already disabled");
+    // The controlword is a level: drop a switch on left by a failed enable, or the drive
+    // executes it later (transition 3).
+    std::scoped_lock lock(cw_mutex_);
+    control_word_ &= ~((1 << Command402::CW_Switch_On) | (1 << Command402::CW_Enable_Operation));
     return true;
   }
   if (state == State402::Quick_Stop_Active)
@@ -554,18 +557,25 @@ bool Motor402::handleDisable()
     // the drive reports standstill (target reached) first, or leaves the state on its own
     // (quick stop option codes 0..4).
     const auto deadline = std::chrono::steady_clock::now() + state_switch_timeout_;
-    while (
-      state_handler_.getState() == State402::Quick_Stop_Active &&
-      !(status_word_ & (1 << State402::SW_Target_reached)))
+    while (state_handler_.getState() == State402::Quick_Stop_Active &&
+           !(status_word_ & (1 << State402::SW_Target_reached)))
     {
       if (std::chrono::steady_clock::now() > deadline)
       {
         RCLCPP_ERROR(
-          rclcpp::get_logger("canopen_402_driver"),
-          "Disable: quick stop did not reach standstill");
+          rclcpp::get_logger("canopen_402_driver"), "Disable: quick stop did not reach standstill");
         return false;
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    const State402::InternalState now = state_handler_.getState();
+    if (now == State402::Switch_On_Disabled) return true;
+    // A fault during the quick stop: disable must not reset it (transition 15), ~/recover does.
+    if (now != State402::Quick_Stop_Active)
+    {
+      RCLCPP_ERROR(
+        rclcpp::get_logger("canopen_402_driver"), "Disable: quick stop ended in %d", now);
+      return false;
     }
     RCLCPP_INFO(rclcpp::get_logger("canopen_402_driver"), "Disable: quick stop -> voltage off");
     if (!switchState(State402::Switch_On_Disabled))

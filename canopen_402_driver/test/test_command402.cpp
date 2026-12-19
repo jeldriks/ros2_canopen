@@ -392,7 +392,7 @@ TEST_F(Motor402Drive, DisableFromQuickStopSwitchesVoltageOffAtStandstill)
 }
 
 // Disable voltage would cut a quick stop that is still braking: without standstill, disable
-// fails and the drive keeps braking.
+// fails and the drive keeps braking. Guards the wait for bit 10; the old code failed here too.
 TEST_F(Motor402Drive, DisableDoesNotCutARunningQuickStop)
 {
   ASSERT_TRUE(run([this] { return motor_->handleInit(); }));
@@ -416,6 +416,37 @@ TEST_F(Motor402Drive, DisableSucceedsWhenTheDriveLeavesQuickStopOnItsOwn)
   set_state(S::Switch_On_Disabled);
   ASSERT_EQ(result.wait_for(std::chrono::seconds(1)), std::future_status::ready);
   EXPECT_TRUE(result.get());
+}
+
+// A fault during the quick stop ends the wait: disable fails and leaves the fault alone,
+// transition 15 (fault reset) is for ~/recover.
+TEST_F(Motor402Drive, DisableDoesNotResetAFaultDuringQuickStop)
+{
+  ASSERT_TRUE(run([this] { return motor_->handleInit(); }));
+  ASSERT_TRUE(motor_->handleHalt());
+  cycle();
+  ASSERT_EQ(state_, S::Quick_Stop_Active);
+  auto result = std::async(std::launch::async, [this] { return motor_->handleDisable(); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  set_state(S::Fault);
+  while (result.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) cycle();
+  EXPECT_FALSE(result.get());
+  cycle();
+  cycle();
+  EXPECT_EQ(state_, S::Fault);
+}
+
+// The controlword is a level. Enable left Switch On standing, then the drive fell back to Ready
+// To Switch On (e.g. main power lost): after disable it must not switch on again (transition 3).
+TEST_F(Motor402Drive, DisableDropsAStandingSwitchOn)
+{
+  ASSERT_TRUE(run([this] { return motor_->handleInit(); }));
+  ASSERT_TRUE(run([this] { return motor_->handleDisable(); }));
+  ASSERT_EQ(state_, S::Switched_On);
+  set_state(S::Ready_To_Switch_On);
+  EXPECT_TRUE(motor_->handleDisable());
+  cycle();
+  EXPECT_EQ(state_, S::Ready_To_Switch_On);
 }
 
 // Below Switched On the power stage is off already: disable must not energize the drive.
