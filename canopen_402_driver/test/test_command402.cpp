@@ -13,15 +13,19 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 //
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
 #include <future>
 #include <memory>
 #include <set>
+#include <thread>
 #include <utility>
 #include <vector>
 
+#include <lely/coapp/slave.hpp>
+#include <lely/ev/fiber_exec.hpp>
 #include <lely/ev/loop.hpp>
 #include <lely/io2/posix/poll.hpp>
 #include <lely/io2/sys/io.hpp>
@@ -34,6 +38,7 @@
 
 using ros2_canopen::Command402;
 using S = ros2_canopen::State402;
+using ros2_canopen::MotorBase;
 
 namespace
 {
@@ -251,13 +256,32 @@ struct DriveBridge : ros2_canopen::LelyDriverBridge
     std::scoped_lock lock(dictionary_mutex_);
     dictionary_->setVal<uint32_t>(0x6502, 0, modes);
   }
+
+  void set_mode_display(int8_t mode)
+  {
+    std::scoped_lock lock(dictionary_mutex_);
+    dictionary_->setVal<int8_t>(0x6061, 0, mode);
+  }
+
+  int32_t position_target()
+  {
+    std::scoped_lock lock(dictionary_mutex_);
+    return dictionary_->getVal<CO_DEFTYPE_INTEGER32>(0x607A, 0);
+  }
+
+  void set_position_target(int32_t target)
+  {
+    std::scoped_lock lock(dictionary_mutex_);
+    dictionary_->setVal<int32_t>(0x607A, 0, target);
+  }
 };
 
-// Lely builds its PDO maps on an NMT reset; the test master is never started.
-struct Master : lely::canopen::AsyncMaster
+// The drive's SDO server.
+struct Drive : lely::canopen::BasicSlave
 {
-  using lely::canopen::AsyncMaster::AsyncMaster;
-  using lely::canopen::AsyncMaster::UpdateTpdoMapping;
+  using lely::canopen::BasicSlave::BasicSlave;
+  using lely::canopen::BasicSlave::OnRead;
+  using lely::canopen::BasicSlave::OnWrite;
 };
 
 struct TestMode : ros2_canopen::Mode
@@ -269,6 +293,8 @@ struct TestMode : ros2_canopen::Mode
 };
 
 // Motor402 on a master with a virtual CAN bus; the test plays the drive with drive_reacts().
+// The drive's SDO server is a Lely slave on the same bus. It answers 0x6061 and 0x6064 with
+// mode_ and position_ (its PDOs are never sent, so the master's copies keep their values).
 class Motor402Drive : public ::testing::Test
 {
 protected:
@@ -280,19 +306,83 @@ protected:
   lely::io::Timer timer_{poll_, exec_, CLOCK_MONOTONIC};
   lely::io::VirtualCanController ctrl_{timer_.get_clock()};
   lely::io::VirtualCanChannel chan_{ctx_, exec_};
-  std::unique_ptr<Master> master_;
+  lely::io::Timer drive_timer_{poll_, exec_, CLOCK_MONOTONIC};
+  lely::io::VirtualCanChannel drive_chan_{ctx_, exec_};
+  std::unique_ptr<lely::canopen::AsyncMaster> master_;
+  std::unique_ptr<Drive> drive_;
+  std::thread loop_thread_;
   std::shared_ptr<DriveBridge> bridge_;
   std::shared_ptr<ros2_canopen::Motor402> motor_;
   S::InternalState state_ = S::Switch_On_Disabled;
   uint16_t previous_cw_ = 0;
-  uint16_t sw_flags_ = 0;  // extra statusword bits, e.g. target reached
+  uint16_t sw_flags_ = 0;                   // extra statusword bits, e.g. target reached
+  std::vector<uint16_t> cws_;               // every controlword run() saw
+  std::vector<int32_t> targets_at_enable_;  // 0x607A copy at each Enable Operation from Switched On
+  std::atomic<int8_t> mode_{0};             // 0x6061 by SDO; a 0x6060 download sets it
+  std::atomic<bool> mode_written_{false};   // the next cycle shows mode_ in the PDO copy
+  std::atomic<int32_t> position_{0};        // 0x6064 by SDO
+  std::atomic<int32_t> sag_{0};             // the axis moves this far during a mode change
+  std::atomic<int32_t> velocity_{0};        // last 0x60FF download
+  std::atomic<bool> refuse_position_reads_{false};
+  std::atomic<bool> refuse_velocity_writes_{false};
 
   void SetUp() override
   {
     chan_.open(ctrl_);
-    master_ = std::make_unique<Master>(timer_, chan_, MOTOR402_MASTER_DCF, "", 1);
-    master_->UpdateTpdoMapping();
-    bridge_ = std::make_shared<DriveBridge>(exec_, *master_, 2, "drive", MOTOR402_DRIVE_EDS, "");
+    drive_chan_.open(ctrl_);
+    master_ =
+      std::make_unique<lely::canopen::AsyncMaster>(timer_, chan_, MOTOR402_MASTER_DCF, "", 1);
+    drive_ = std::make_unique<Drive>(drive_timer_, drive_chan_, MOTOR402_DRIVE_EDS, "", 2);
+    const std::error_code refused = lely::canopen::SdoErrc::DATA_DEV;
+    drive_->OnRead<int8_t>(
+      0x6061, 0,
+      [this](uint16_t, uint8_t, int8_t & v)
+      {
+        v = mode_;
+        return std::error_code();
+      });
+    drive_->OnRead<int32_t>(
+      0x6064, 0,
+      [this, refused](uint16_t, uint8_t, int32_t & v)
+      {
+        if (refuse_position_reads_) return refused;
+        v = position_;
+        return std::error_code();
+      });
+    drive_->OnWrite<int8_t>(
+      0x6060, 0,
+      [this](uint16_t, uint8_t, int8_t & v, int8_t)
+      {
+        mode_ = v;
+        mode_written_ = true;
+        position_ += sag_;
+        return std::error_code();
+      });
+    drive_->OnWrite<int32_t>(
+      0x60FF, 0,
+      [this, refused](uint16_t, uint8_t, int32_t & v, int32_t)
+      {
+        if (refuse_velocity_writes_) return refused;
+        velocity_ = v;
+        return std::error_code();
+      });
+    drive_->Reset();
+    loop_thread_ = std::thread(
+      [this]
+      {
+        lely::ev::FiberThread fiber_thread;
+        std::error_code ec;
+        loop_.run(ec);
+      });
+    on_loop(
+      [this]
+      {
+        bridge_ = std::make_shared<DriveBridge>(
+          exec_, *master_, 2, "drive", MOTOR402_DRIVE_EDS, "", std::chrono::seconds(1),
+          std::chrono::seconds(1));
+        master_->Reset();
+      });
+    ASSERT_TRUE(bridge_->wait_for_boot());
     motor_ = std::make_shared<ros2_canopen::Motor402>(bridge_, S::Operation_Enable, 0);
     motor_->set_diagnostic_status_msgs(nullptr, false);
     set_state(S::Switch_On_Disabled);
@@ -301,15 +391,46 @@ protected:
   void TearDown() override
   {
     motor_.reset();
-    bridge_.reset();
+    on_loop([this] { bridge_.reset(); });
+    loop_.stop();
+    loop_thread_.join();
     master_.reset();
+    drive_.reset();
+  }
+
+  // The bridge is a FiberDriver: its fiber executor belongs to the thread that runs the loop.
+  void on_loop(const std::function<void()> & f)
+  {
+    std::promise<void> done;
+    exec_.post(
+      [&]
+      {
+        f();
+        done.set_value();
+      });
+    done.get_future().wait();
   }
 
   void set_state(S::InternalState state)
   {
+    if (mode_written_.exchange(false)) bridge_->set_mode_display(mode_);
     state_ = state;
     bridge_->set_statusword(statusword(state) | sw_flags_);
     motor_->handleRead();
+  }
+
+  // The drive reports this mode, by SDO and in the PDO copy.
+  void set_mode(int8_t mode)
+  {
+    mode_ = mode;
+    bridge_->set_mode_display(mode);
+  }
+
+  // Modes 8 (csp) and 9 (csv) with handlers that write nothing.
+  void register_test_modes()
+  {
+    bridge_->set_supported_drive_modes(0xFFFFFFFF);
+    for (uint16_t mode : {8, 9}) motor_->registerMode<TestMode>(mode, mode);
   }
 
   // Runs `request` while the drive reacts to every controlword write, one PDO cycle per
@@ -323,6 +444,11 @@ protected:
     {
       motor_->handleWrite();
       uint16_t cw = bridge_->controlword();
+      cws_.push_back(cw);
+      if (state_ == S::Switched_On && (cw & 0x008F) == 0x000F)
+      {
+        targets_at_enable_.push_back(bridge_->position_target());
+      }
       S::InternalState next = drive_reacts(state_, previous_cw_, cw);
       if (fault_returns && state_ == S::Fault && next == S::Switch_On_Disabled)
       {
@@ -334,6 +460,12 @@ protected:
     }
     EXPECT_FALSE(fault_returns) << "the drive never got a fault reset";
     return result.get();
+  }
+
+  // No controlword commanded Enable Operation (transitions 4 and 16).
+  void expect_no_enable_operation()
+  {
+    for (uint16_t cw : cws_) EXPECT_NE(cw & 0x008F, 0x000F) << std::hex << cw;
   }
 
   // One PDO cycle for requests that return at once (halt only sets the controlword).
@@ -460,4 +592,86 @@ TEST_F(Motor402Drive, DisableLeavesAnAlreadyDisabledDriveAlone)
     cycle();
     EXPECT_NE(state_, S::Switched_On) << state;
   }
+}
+
+// A csv drive is held by 0x60FF := 0, an SDO download here. When the drive refuses it, enable
+// must fail before transition 4, or the drive runs on its old velocity.
+TEST_F(Motor402Drive, EnableFailsWhenTheHoldTargetCannotBeWritten)
+{
+  set_mode(MotorBase::Cyclic_Synchronous_Velocity);
+  ASSERT_TRUE(run([this] { return motor_->handleInit(); }));
+  set_state(S::Switched_On);
+  refuse_velocity_writes_ = true;
+  cws_.clear();
+  EXPECT_FALSE(run([this] { return motor_->handleEnable(); }));
+  EXPECT_EQ(state_, S::Switched_On);
+  expect_no_enable_operation();
+}
+
+// A csp drive is held by 0x607A := 0x6064. Without the position, enable must fail and leave
+// 0x607A alone (0x6064's PDO copy is the EDS default 0, not the axis position).
+TEST_F(Motor402Drive, EnableFailsWhenThePositionCannotBeRead)
+{
+  set_mode(MotorBase::Cyclic_Synchronous_Position);
+  ASSERT_TRUE(run([this] { return motor_->handleInit(); }));
+  bridge_->set_position_target(123);
+  set_state(S::Switched_On);
+  refuse_position_reads_ = true;
+  cws_.clear();
+  EXPECT_FALSE(run([this] { return motor_->handleEnable(); }));
+  EXPECT_EQ(state_, S::Switched_On);
+  expect_no_enable_operation();
+  EXPECT_EQ(bridge_->position_target(), 123);
+}
+
+// The hold position comes from the drive, not from the PDO copy of 0x6064 (still 0 here).
+TEST_F(Motor402Drive, EnableSeedsThePositionReadFromTheDrive)
+{
+  set_mode(MotorBase::Cyclic_Synchronous_Position);
+  ASSERT_TRUE(run([this] { return motor_->handleInit(); }));
+  set_state(S::Switched_On);
+  position_ = 1000;
+  EXPECT_TRUE(run([this] { return motor_->handleEnable(); }));
+  EXPECT_EQ(bridge_->position_target(), 1000);
+}
+
+// The drive enables in the mode it reports by SDO; the PDO copy of 0x6061 may still be stale.
+TEST_F(Motor402Drive, EnableSeedsTheModeTheDriveReports)
+{
+  ASSERT_TRUE(run([this] { return motor_->handleInit(); }));
+  set_state(S::Switched_On);
+  mode_ = MotorBase::Cyclic_Synchronous_Velocity;  // the PDO copy still shows no mode
+  velocity_ = 500;
+  EXPECT_TRUE(run([this] { return motor_->handleEnable(); }));
+  EXPECT_EQ(velocity_, 0);
+}
+
+// With switching_state Switched On, the drive waits disabled for 0x6061 and the axis can move.
+// The final enable must hold it where it is then, not on the position read before the wait.
+TEST_F(Motor402Drive, SwitchModeHoldsBeforeTheFinalEnable)
+{
+  motor_ = std::make_shared<ros2_canopen::Motor402>(bridge_, S::Switched_On, 0);
+  motor_->set_diagnostic_status_msgs(nullptr, false);
+  register_test_modes();
+  ASSERT_TRUE(run([this] { return motor_->handleInit(); }));
+  ASSERT_TRUE(run([this] { return motor_->enterModeAndWait(9); }));
+  position_ = 1000;
+  sag_ = 200;
+  targets_at_enable_.clear();
+  ASSERT_TRUE(run([this] { return motor_->enterModeAndWait(8); }));
+  ASSERT_FALSE(targets_at_enable_.empty());
+  for (int32_t target : targets_at_enable_) EXPECT_EQ(target, 1200);
+}
+
+// A refused stop target for the old mode leaves the drive on its old target: the old mode
+// must stay selected, so its controller can still steer the axis.
+TEST_F(Motor402Drive, SwitchModeKeepsTheOldModeWhenTheSeedFails)
+{
+  register_test_modes();
+  ASSERT_TRUE(run([this] { return motor_->handleInit(); }));
+  ASSERT_TRUE(run([this] { return motor_->enterModeAndWait(9); }));
+  ASSERT_EQ(state_, S::Operation_Enable);
+  refuse_velocity_writes_ = true;
+  EXPECT_FALSE(run([this] { return motor_->enterModeAndWait(8); }));
+  EXPECT_EQ(motor_->getMode(), 9);
 }

@@ -3,7 +3,7 @@ FileName=drive.eds
 FileVersion=1
 FileRevision=0
 EDSVersion=4.0
-Description=Minimal CiA 402 drive: controlword in RPDO 1, statusword in TPDO 1
+Description=Minimal CiA 402 drive: controlword and target position in RPDO 1, statusword in TPDO 1, position in TPDO 2
 
 [DeviceInfo]
 VendorName=ROS-Industrial
@@ -23,7 +23,7 @@ Granularity=8
 DynamicChannelsSupported=0
 GroupMessaging=0
 NrOfRXPDO=1
-NrOfTXPDO=1
+NrOfTXPDO=2
 LSS_Supported=0
 
 [DummyUsage]
@@ -42,15 +42,21 @@ SupportedObjects=3
 3=0x1018
 
 [OptionalObjects]
-SupportedObjects=8
+SupportedObjects=14
 1=0x1400
 2=0x1600
 3=0x1800
-4=0x1A00
-5=0x6040
-6=0x6041
-7=0x6061
-8=0x6502
+4=0x1801
+5=0x1A00
+6=0x1A01
+7=0x6040
+8=0x6041
+9=0x6060
+10=0x6061
+11=0x6064
+12=0x607A
+13=0x60FF
+14=0x6502
 
 [ManufacturerObjects]
 SupportedObjects=0
@@ -122,7 +128,7 @@ DefaultValue=0xFF
 PDOMapping=0
 
 [1600]
-SubNumber=2
+SubNumber=3
 ParameterName=RPDO 1 mapping parameter
 ObjectType=0x09
 
@@ -131,7 +137,7 @@ ParameterName=Number of mapped objects
 ObjectType=0x07
 DataType=0x0005
 AccessType=rw
-DefaultValue=1
+DefaultValue=2
 PDOMapping=0
 
 [1600sub1]
@@ -140,6 +146,14 @@ ObjectType=0x07
 DataType=0x0007
 AccessType=rw
 DefaultValue=0x60400010
+PDOMapping=0
+
+[1600sub2]
+ParameterName=Target position
+ObjectType=0x07
+DataType=0x0007
+AccessType=rw
+DefaultValue=0x607A0020
 PDOMapping=0
 
 [1800]
@@ -164,6 +178,35 @@ DefaultValue=$NODEID+0x180
 PDOMapping=0
 
 [1800sub2]
+ParameterName=Transmission type
+ObjectType=0x07
+DataType=0x0005
+AccessType=rw
+DefaultValue=0xFF
+PDOMapping=0
+
+[1801]
+SubNumber=3
+ParameterName=TPDO 2 communication parameter
+ObjectType=0x09
+
+[1801sub0]
+ParameterName=Highest sub-index supported
+ObjectType=0x07
+DataType=0x0005
+AccessType=const
+DefaultValue=2
+PDOMapping=0
+
+[1801sub1]
+ParameterName=COB-ID
+ObjectType=0x07
+DataType=0x0007
+AccessType=rw
+DefaultValue=$NODEID+0x280
+PDOMapping=0
+
+[1801sub2]
 ParameterName=Transmission type
 ObjectType=0x07
 DataType=0x0005
@@ -208,6 +251,27 @@ AccessType=rw
 DefaultValue=0x65020020
 PDOMapping=0
 
+[1A01]
+SubNumber=2
+ParameterName=TPDO 2 mapping parameter
+ObjectType=0x09
+
+[1A01sub0]
+ParameterName=Number of mapped objects
+ObjectType=0x07
+DataType=0x0005
+AccessType=rw
+DefaultValue=1
+PDOMapping=0
+
+[1A01sub1]
+ParameterName=Position actual value
+ObjectType=0x07
+DataType=0x0007
+AccessType=rw
+DefaultValue=0x60640020
+PDOMapping=0
+
 [6040]
 ParameterName=Controlword
 ObjectType=0x07
@@ -224,11 +288,43 @@ AccessType=ro
 DefaultValue=0
 PDOMapping=1
 
+[6060]
+ParameterName=Modes of operation
+ObjectType=0x07
+DataType=0x0002
+AccessType=rw
+DefaultValue=0
+PDOMapping=1
+
 [6061]
 ParameterName=Modes of operation display
 ObjectType=0x07
 DataType=0x0002
 AccessType=ro
+DefaultValue=0
+PDOMapping=1
+
+[6064]
+ParameterName=Position actual value
+ObjectType=0x07
+DataType=0x0004
+AccessType=ro
+DefaultValue=0
+PDOMapping=1
+
+[607A]
+ParameterName=Target position
+ObjectType=0x07
+DataType=0x0004
+AccessType=rw
+DefaultValue=0
+PDOMapping=1
+
+[60FF]
+ParameterName=Target velocity
+ObjectType=0x07
+DataType=0x0004
+AccessType=rw
 DefaultValue=0
 PDOMapping=1
 
