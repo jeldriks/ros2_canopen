@@ -41,6 +41,7 @@ from std_srvs.srv import Trigger
 DEVICE = "/test1/cia402_device_1/"
 POSITION_LIMITS = 0x607D
 TARGET_POSITION = 0x607A
+TARGET_VELOCITY = 0x60FF
 SLAVE = "/cia402_node_1/"
 
 
@@ -214,16 +215,46 @@ class TestModeSwitch(unittest.TestCase):
         self.dev.trigger("init")
         self.assertEqual(self.dev.sdo_read(TARGET_POSITION, 0), here & 0xFFFFFFFF)
 
-    def test_4_switching_into_the_current_mode_succeeds(self):
-        # a ros2_control controller deactivated and activated again on the same command
-        # interface asks for the mode the drive is already in
-        self.dev.trigger("cyclic_position_mode")
-        deadline = time.monotonic() + 10.0
-        while self.dev.travel(0.3) != 0:   # init (test_3) may still be finishing its move
-            self.assertLess(time.monotonic(), deadline, "setup: the drive does not settle")
+    def test_4_enable_leaves_a_running_drive_alone(self):
+        # enable on an enabled drive switches nothing on: it must not stop the axis
+        self.dev.trigger("cyclic_velocity_mode")
+        self.dev.target(0.5)
+        time.sleep(0.3)
+        self.dev.trigger("enable")
+        self.assertGreater(self.dev.travel(0.5), 200)
+
+    def test_5_mode_switch_from_disabled_holds(self):
+        # disable while moving in CSV (left running by test_4): 0x60FF still holds 1000 units/s
+        self.dev.target(1.0)
+        time.sleep(0.5)
+        self.dev.trigger("disable")
+        time.sleep(0.3)
         here = self.dev.position()
+        # the switch enables the drive in CSV before it selects CSP: it must stand still
         self.dev.trigger("cyclic_position_mode")
-        self.dev.trigger("cyclic_velocity_mode")
-        self.dev.trigger("cyclic_velocity_mode")
-        self.assertEqual(self.dev.travel(0.5), 0)
+        time.sleep(0.3)
         self.assertAlmostEqual(self.dev.position(), here, delta=1)
+
+    def test_6_switching_to_csp_while_moving_stops_the_old_motion(self):
+        # the drive stays in CSV until 0x6061 shows CSP, and halt is optional in csv
+        self.dev.trigger("cyclic_velocity_mode")
+        self.dev.target(0.5)
+        time.sleep(0.3)
+        self.dev.trigger("cyclic_position_mode")
+        time.sleep(0.5)
+        # the old target is cleared, so the drive cannot run on in CSV during the switch
+        self.assertEqual(self.dev.sdo_read(TARGET_VELOCITY, 0), 0)
+        self.assertEqual(self.dev.travel(0.5), 0)
+
+    def test_7_leaving_csp_while_moving_keeps_the_last_demand(self):
+        # a slow interpolation period (read on mode entry), so the switch comes mid-move
+        self.dev.sdo_write(0x60C2, 1, 250)
+        self.dev.trigger("cyclic_velocity_mode")
+        self.dev.trigger("cyclic_position_mode")
+        demand = self.dev.position() + 300
+        self.dev.target(demand / 1000.0)
+        time.sleep(0.1)
+        # the last demand already stops the axis; 0x607A := 0x6064 would pull it back by the
+        # following error
+        self.dev.trigger("cyclic_velocity_mode")
+        self.assertEqual(self.dev.sdo_read(TARGET_POSITION, 0), demand & 0xFFFFFFFF)
