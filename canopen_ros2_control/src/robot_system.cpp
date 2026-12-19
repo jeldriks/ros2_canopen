@@ -192,12 +192,12 @@ hardware_interface::CallbackReturn RobotSystem::on_deactivate(
       halted = false;
       continue;
     }
-    if (data.driver->halt_motor())
+    if (data.driver->halt_motor(data.channel))
     {
       continue;
     }
     // halt_motor() refuses a drive in Fault; its own fault reaction stops it.
-    const auto state = data.driver->get_state();
+    const auto state = data.driver->get_state(data.channel);
     if (
       state == ros2_canopen::State402::Fault ||
       state == ros2_canopen::State402::Fault_Reaction_Active)
