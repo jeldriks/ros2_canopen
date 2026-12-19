@@ -70,7 +70,10 @@ void Cia402System::initDeviceContainer()
     driver->register_nmt_state_cb(nmt_state_cb);
 
     auto rpdo_cb = [&](ros2_canopen::COData data, uint8_t id)
-    { canopen_data_[id].rpdo_data.set_data(data); };
+    {
+      canopen_data_[id].rpdo_data.set_data(data);
+      canopen_data_[id].rpdo_data.prepare_data();
+    };
     // register callback
     driver->register_rpdo_cb(rpdo_cb);
 
@@ -386,6 +389,7 @@ hardware_interface::return_type Cia402System::write(
     switch (mode)
     {
       case MotorBase::No_Mode:
+      case MotorBase::Homing:  // no cyclic target while homing
         break;
       case MotorBase::Profiled_Position:
       case MotorBase::Cyclic_Synchronous_Position:
@@ -401,7 +405,7 @@ hardware_interface::return_type Cia402System::write(
         motion_controller_driver->set_target(motor_data_[it->first].target.torque_value, channel);
         break;
       default:
-        RCLCPP_INFO(kLogger, "Mode %u not supported", mode);
+        RCLCPP_WARN_ONCE(kLogger, "Mode %u has no target interface", mode);
     }
   }
 
