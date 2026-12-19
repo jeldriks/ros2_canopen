@@ -1,0 +1,14 @@
+---
+# Bug-finding checks only, no style. CI runs them on the .cpp files a pull request changes,
+# including the headers those include. Report-only: existing findings in headers would fail
+# unrelated pull requests, so no check is an error until they are fixed.
+Checks: >-
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  clang-analyzer-*,
+  concurrency-*,
+  cppcoreguidelines-pro-type-member-init
+HeaderFilterRegex: '.*/(canopen_[a-z0-9_]+)/include/.*'
+...
