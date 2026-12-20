@@ -633,6 +633,16 @@ protected:
     if (option >= 0 && option <= 4) set_switch_on_disabled();
   }
 
+  /// Transition 13: statusword xxxx xxxx x0xx 1111.
+  void set_fault_reaction_active()
+  {
+    state.store(InternalState::Fault_Reaction_Active);
+    std::scoped_lock<std::mutex> lock(w_mutex);
+    status_word &= ~(1U << SW_Switch_on_disabled);
+    status_word |= (1U << SW_Ready_To_Switch_On) | (1U << SW_Switched_On) |
+                   (1U << SW_Operation_enabled) | (1U << SW_Fault);
+  }
+
   void set_fault()
   {
     RCLCPP_INFO(rclcpp::get_logger("cia402_slave"), "Fault");
@@ -953,15 +963,23 @@ public:
   void inject_fault()
   {
     RCLCPP_WARN(rclcpp::get_logger("cia402_slave"), "Injected fault");
-    set_fault();
+    auto publish_status = [this]()
+    {
+      std::scoped_lock<std::mutex> lock(w_mutex);
+      (*this)[CiaRegister::StatusWord][0] = status_word;
+      this->TpdoEvent(1);
+    };
+    // CiA 402 transitions 13 and 14: Fault Reaction Active, then Fault. The fake stops at once,
+    // so the reaction is over immediately; a SYNC-driven TPDO may only ever show Fault.
+    set_fault_reaction_active();
+    publish_status();
     {
       // Lely expects its node lock for Error(); a posted task does not hold it.
       std::scoped_lock<util::BasicLockable> node_lock(*this);
       this->Error(0x1000, 0x01);  // generic error: EMCY and 0x1001 bit 0 (CiA 301)
     }
-    std::scoped_lock<std::mutex> lock(w_mutex);
-    (*this)[CiaRegister::StatusWord][0] = status_word;
-    this->TpdoEvent(1);
+    set_fault();
+    publish_status();
   }
 };
 
