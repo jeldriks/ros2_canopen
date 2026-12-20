@@ -42,7 +42,7 @@ Services
     - Recovers motion controller
   * - ~/halt
     - Trigger
-    - Quick stop (CiA 402 transition 11 to Quick Stop Active). Use ~/recover or ~/enable to continue.
+    - Quick stop (CiA 402 transition 11 to Quick Stop Active).
   * - ~/enable
     - Trigger
     - Switches the drive to Operation Enabled
