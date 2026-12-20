@@ -261,9 +261,9 @@ void NodeCanopen402Driver<NODETYPE>::configure_common()
   catch (...)
   {
   }
-  // A malformed value must fail configure, not fall back to the default
-  if (this->config_["switching_state"].IsDefined())
-    switching_state = this->config_["switching_state"].template as<int>();
+  // A malformed value must fail configure, not fall back to the default; a blank entry is unset
+  if (const auto n = this->config_["switching_state"]; n.IsDefined() && !n.IsNull())
+    switching_state = n.template as<int>();
   try
   {
     homing_timeout_seconds =
@@ -293,9 +293,9 @@ void NodeCanopen402Driver<NODETYPE>::configure_common()
 
   // Multi-channel configuration
   int num_channels = 1;
-  if (this->config_["num_channels"].IsDefined())
-    num_channels = this->config_["num_channels"].template as<int>();
-  // CiA 402 profile area 0x6000-0x9FFF holds at most 8 axes, axis n at 0x6000 + n * 0x800
+  if (const auto n = this->config_["num_channels"]; n.IsDefined() && !n.IsNull())
+    num_channels = n.template as<int>();
+  // CiA 402 profile area 0x6000-0x9FFF holds at most 8 axes, axis n (0 to 7) at 0x6000 + n * 0x800
   if (num_channels < 1 || num_channels > 8)
   {
     throw DriverException("num_channels must be 1 to 8");

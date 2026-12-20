@@ -94,6 +94,7 @@ TEST(NodeCanopen402Driver, accepts_defaults_and_valid_values)
   EXPECT_NO_THROW(configure(""));
   EXPECT_NO_THROW(configure("switching_state: 2\n" + channels(8)));
   EXPECT_NO_THROW(configure("switching_state: 5\nnum_channels: 1\n"));
+  EXPECT_NO_THROW(configure("switching_state:\nnum_channels: null\n"));  // blank means unset
 }
 
 TEST(NodeCanopen402Driver, rejects_switching_state_the_master_cannot_command)
