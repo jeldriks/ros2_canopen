@@ -26,6 +26,7 @@ defaults:
   period: 10
   driver: "ros2_canopen::Cia402Driver"
   package: "canopen_402_driver"
+  tpdo: {1: {enabled: true}, 2: {enabled: true}}
 nodes:
   axis_1: {node_id: 2}
   gripper:
@@ -34,6 +35,7 @@ nodes:
     period: 20
     driver: "ros2_canopen::ProxyDriver"
     package: "canopen_proxy_driver"
+    tpdo: {1: {enabled: false}}
 """
 
 
@@ -64,6 +66,12 @@ def run_cogen(tmp_path, monkeypatch, bus):
         (MASTER + "nodes:\n  - joint_1: {node_id: 2}\n", "'nodes' must be a mapping"),
         (MASTER + "nodes: {joint_1: [2]}\n", "node 'joint_1' must be a mapping"),
         (MASTER + "nodes:\n", "'nodes' is empty"),
+        (MASTER + "nodes: {}\n", "'nodes' is empty"),
+        (MASTER + "nodes: {master: {node_id: 2}}\n", "cannot be called 'master'"),
+        ("master:\nnodes: {joint_1: {node_id: 2}}\n", "'master' must be a mapping"),
+        (MASTER + "options: [dcf_path]\nnodes: {joint_1: {node_id: 2}}\n", "'options' must be"),
+        # an empty bus.yml
+        ("", "must be a mapping with"),
         (MASTER + "defaults: [period]\nnodes: {joint_1: {node_id: 2}}\n", "'defaults' must be"),
     ],
 )
@@ -77,10 +85,12 @@ def test_bad_bus_config_fails(tmp_path, monkeypatch, capsys, bus, reason):
     assert not (tmp_path / "out.yml").exists()
 
 
-def test_empty_defaults_section(tmp_path, monkeypatch):
-    # `defaults:` with every line commented out is None
-    res = run_cogen(tmp_path, monkeypatch, MASTER + "defaults:\nnodes: {joint_1: {node_id: 2}}\n")
+def test_empty_defaults_and_options_sections(tmp_path, monkeypatch):
+    # a section with every line commented out is None
+    bus = MASTER + "options:\ndefaults:\nnodes: {joint_1: {node_id: 2}}\n"
+    res = run_cogen(tmp_path, monkeypatch, bus)
     assert res["joint_1"] == {"node_id": 2}
+    assert res["options"] == {}
 
 
 def test_node_entries_override_defaults(tmp_path, monkeypatch):
@@ -90,6 +100,8 @@ def test_node_entries_override_defaults(tmp_path, monkeypatch):
     assert gripper["period"] == 20
     assert gripper["driver"] == "ros2_canopen::ProxyDriver"
     assert gripper["package"] == "canopen_proxy_driver"
+    # a nested entry is replaced as a whole, not merged
+    assert gripper["tpdo"] == {1: {"enabled": False}}
     # keys the node does not set come from the defaults
     assert res["axis_1"] == {
         "node_id": 2,
@@ -97,6 +109,7 @@ def test_node_entries_override_defaults(tmp_path, monkeypatch):
         "period": 10,
         "driver": "ros2_canopen::Cia402Driver",
         "package": "canopen_402_driver",
+        "tpdo": {1: {"enabled": True}, 2: {"enabled": True}},
     }
 
 
@@ -107,4 +120,5 @@ def test_empty_node_gets_defaults(tmp_path, monkeypatch):
         "period": 10,
         "driver": "ros2_canopen::Cia402Driver",
         "package": "canopen_402_driver",
+        "tpdo": {1: {"enabled": True}, 2: {"enabled": True}},
     }

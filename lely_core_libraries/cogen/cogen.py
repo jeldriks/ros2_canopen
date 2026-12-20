@@ -38,21 +38,25 @@ def main():
     if "master" not in cfg:
         fail("no 'master' entry")
     master = cfg["master"]
+    if not isinstance(master, dict):
+        fail("'master' must be a mapping")
 
     if "nodes" not in cfg:
         fail("no 'nodes' entry; list the slave devices below 'nodes:'")
     nodes = cfg["nodes"]
-    if nodes is None:
+    if not nodes:
         fail("'nodes' is empty; list the slave devices below 'nodes:'")
     if not isinstance(nodes, dict):
         fail("'nodes' must be a mapping of device names (no '-' before each name)")
     for node_name, node in nodes.items():
+        if node_name in ("master", "options"):
+            fail(f"a node cannot be called '{node_name}'")
         if node is not None and not isinstance(node, dict):
             fail(f"node '{node_name}' must be a mapping")
 
-    options = {}
-    if "options" in cfg:
-        options = cfg["options"]
+    options = cfg.get("options") or {}
+    if not isinstance(options, dict):
+        fail("'options' must be a mapping")
 
     defaults = cfg.get("defaults") or {}
     if not isinstance(defaults, dict):

@@ -52,7 +52,7 @@ The YAML configuration file has the following sections:
     [configuration item]: [value]
     [...]
 
-  defaults: # Values for every slave node; a node's own entry overrides them
+  defaults: # Values for every slave node; a node's own entry replaces the whole default entry
     [configuration item]: [value]
     []
 
