@@ -32,7 +32,7 @@ target_link_libraries(test_driver_component
 )
 
 ament_add_gtest(test_command402 test_command402.cpp)
-target_link_libraries(test_command402 lely_motion_controller_bridge)
+target_link_libraries(test_command402 lely_motion_controller_bridge node_canopen_cia402_driver)
 # Bus with one drive whose controlword and statusword are PDO-mapped, for the Motor402 tests.
 set(motor402_dir ${CMAKE_CURRENT_BINARY_DIR}/motor402)
 add_custom_command(

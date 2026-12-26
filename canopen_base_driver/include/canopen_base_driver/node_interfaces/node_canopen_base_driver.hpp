@@ -69,6 +69,10 @@ protected:
   void nmt_listener();
   // Destroys the Lely driver on the event loop; false if that timed out.
   bool remove_lely_driver();
+  // Why the device must not be used yet (see LelyDriverBridge::boot_problem()), or empty.
+  std::string boot_problem();
+  // Reports a device that is not configured as an error, whatever else the diagnostics say.
+  void add_boot_problem(diagnostic_updater::DiagnosticStatusWrapper & stat);
   virtual void on_nmt(canopen::NmtState nmt_state);
   void rdpo_listener();
   virtual void on_rpdo(COData data);

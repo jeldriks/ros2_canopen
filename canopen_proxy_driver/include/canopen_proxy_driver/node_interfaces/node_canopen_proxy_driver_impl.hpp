@@ -337,6 +337,7 @@ void NodeCanopenProxyDriver<NODETYPE>::diagnostic_callback(
   diagnostic_updater::DiagnosticStatusWrapper & stat)
 {
   stat.summary(this->diagnostic_collector_->getLevel(), this->diagnostic_collector_->getMessage());
+  this->add_boot_problem(stat);
   stat.add("device_state", this->diagnostic_collector_->getValue("DEVICE"));
   stat.add("nmt_state", this->diagnostic_collector_->getValue("NMT"));
   stat.add("emcy_state", this->diagnostic_collector_->getValue("EMCY"));

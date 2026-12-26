@@ -34,6 +34,7 @@
 
 #include "canopen_402_driver/command.hpp"
 #include "canopen_402_driver/motor.hpp"
+#include "canopen_402_driver/node_interfaces/node_canopen_402_driver.hpp"
 #include "gtest/gtest.h"
 
 using ros2_canopen::Command402;
@@ -238,6 +239,8 @@ uint16_t statusword(S::InternalState state)
 struct DriveBridge : ros2_canopen::LelyDriverBridge
 {
   using ros2_canopen::LelyDriverBridge::LelyDriverBridge;
+  using ros2_canopen::LelyDriverBridge::OnBoot;
+  using ros2_canopen::LelyDriverBridge::OnState;
 
   uint16_t controlword()
   {
@@ -682,3 +685,90 @@ TEST_F(Motor402Drive, SwitchModeKeepsTheOldModeWhenTheSeedFails)
   EXPECT_FALSE(run([this] { return motor_->enterModeAndWait(8); }));
   EXPECT_EQ(motor_->getMode(), 9);
 }
+
+namespace
+{
+struct TestDriver : ros2_canopen::node_interfaces::NodeCanopen402Driver<rclcpp::Node>
+{
+  using NodeCanopen402Driver::activated_;
+  using NodeCanopen402Driver::channels_;
+  using NodeCanopen402Driver::lely_driver_;
+  using NodeCanopen402Driver::NodeCanopen402Driver;
+};
+}  // namespace
+
+// A drive that restarted has its default units and limits until the master has configured it.
+TEST_F(Motor402Drive, RequestsAreRefusedWhileTheDriveIsNotConfigured)
+{
+  register_test_modes();
+  rclcpp::init(0, nullptr);
+  {
+    auto node = std::make_shared<rclcpp::Node>("refusing");
+    TestDriver driver(node.get());
+    driver.lely_driver_ = bridge_;
+    driver.channels_.resize(1);
+    driver.channels_[0].motor = motor_;
+    driver.activated_ = true;
+    using Trigger = std_srvs::srv::Trigger;
+    auto response = std::make_shared<Trigger::Response>();
+    const auto enable = [&]
+    {
+      driver.handle_enable(std::make_shared<Trigger::Request>(), response);
+      return response->success;
+    };
+
+    on_loop([this] { bridge_->OnState(lely::canopen::NmtState::BOOTUP); });
+    EXPECT_FALSE(run(enable));
+    EXPECT_FALSE(response->message.empty());
+    EXPECT_FALSE(run([&] { return driver.init_motor(); }));
+    EXPECT_FALSE(run([&] { return driver.recover_motor(); }));
+    EXPECT_FALSE(run([&] { return driver.set_operation_mode(8); }));
+    EXPECT_FALSE(run([&] { return driver.set_operation_mode(motor_->getMode()); }));
+    expect_no_enable_operation();
+    EXPECT_EQ(state_, S::Switch_On_Disabled);
+
+    on_loop([this] { bridge_->OnBoot(lely::canopen::NmtState::PREOP, 0, ""); });
+    EXPECT_TRUE(run(enable));
+    EXPECT_EQ(state_, S::Operation_Enable);
+  }
+  rclcpp::shutdown();
+}
+
+// The drive restarts after an enable request has passed the check. The request must not go
+// on and enable the drive, which has its default units and limits now.
+class RestartDuringEnable : public Motor402Drive, public ::testing::WithParamInterface<bool>
+{
+};
+
+TEST_P(RestartDuringEnable, EndsTheRequest)
+{
+  const bool configured_again = GetParam();  // before the request sees the new state
+  auto result = std::async(std::launch::async, [this] { return motor_->handleEnable(); });
+  bool restarted = false;
+  while (result.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready)
+  {
+    motor_->handleWrite();
+    const uint16_t cw = bridge_->controlword();
+    if (restarted) cws_.push_back(cw);
+    S::InternalState next = drive_reacts(state_, previous_cw_, cw);
+    previous_cw_ = cw;
+    if (!restarted && state_ == S::Ready_To_Switch_On)
+    {
+      on_loop(
+        [this, configured_again]
+        {
+          bridge_->OnState(lely::canopen::NmtState::BOOTUP);
+          if (configured_again) bridge_->OnBoot(lely::canopen::NmtState::PREOP, 0, "");
+        });
+      restarted = true;
+      next = S::Switch_On_Disabled;
+    }
+    set_state(next);
+  }
+  ASSERT_TRUE(restarted);
+  EXPECT_FALSE(result.get());
+  expect_no_enable_operation();
+  EXPECT_NE(state_, S::Operation_Enable);
+}
+
+INSTANTIATE_TEST_SUITE_P(ConfiguredAgain, RestartDuringEnable, ::testing::Bool());

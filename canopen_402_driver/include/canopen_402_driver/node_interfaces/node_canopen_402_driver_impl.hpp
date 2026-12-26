@@ -535,11 +535,23 @@ void NodeCanopen402Driver<NODETYPE>::add_to_master()
 }
 
 template <class NODETYPE>
+bool NodeCanopen402Driver<NODETYPE>::refuse_unconfigured(const char * request)
+{
+  const std::string problem = this->boot_problem();
+  if (problem.empty()) return false;
+  RCLCPP_ERROR(
+    this->node_->get_logger(), "%s refused, the drive is not configured: %s", request,
+    problem.c_str());
+  return true;
+}
+
+template <class NODETYPE>
 void NodeCanopen402Driver<NODETYPE>::handle_init(
   const std_srvs::srv::Trigger::Request::SharedPtr request,
   std_srvs::srv::Trigger::Response::SharedPtr response, const uint8_t channel)
 {
   response->success = this->init_motor(channel);
+  if (!response->success) response->message = this->boot_problem();
 }
 template <class NODETYPE>
 void NodeCanopen402Driver<NODETYPE>::handle_recover(
@@ -547,6 +559,7 @@ void NodeCanopen402Driver<NODETYPE>::handle_recover(
   std_srvs::srv::Trigger::Response::SharedPtr response, const uint8_t channel)
 {
   response->success = this->recover_motor(channel);
+  if (!response->success) response->message = this->boot_problem();
 }
 template <class NODETYPE>
 void NodeCanopen402Driver<NODETYPE>::handle_halt(
@@ -650,7 +663,8 @@ void NodeCanopen402Driver<NODETYPE>::handle_enable(
       response->success = false;
       return;
     }
-    response->success = channels_[channel].motor->handleEnable();
+    response->success = !refuse_unconfigured("Enable") && channels_[channel].motor->handleEnable();
+    if (!response->success) response->message = this->boot_problem();
   }
   else
   {
@@ -670,7 +684,7 @@ bool NodeCanopen402Driver<NODETYPE>::init_motor(uint8_t channel)
       return false;
     }
     if (!channels_[channel].motor) return false;
-    return channels_[channel].motor->handleInit();
+    return !refuse_unconfigured("Init") && channels_[channel].motor->handleInit();
   }
   else
   {
@@ -691,7 +705,7 @@ bool NodeCanopen402Driver<NODETYPE>::recover_motor(uint8_t channel)
       return false;
     }
     if (!channels_[channel].motor) return false;
-    return channels_[channel].motor->handleRecover();
+    return !refuse_unconfigured("Recover") && channels_[channel].motor->handleRecover();
   }
   else
   {
@@ -733,6 +747,7 @@ bool NodeCanopen402Driver<NODETYPE>::set_operation_mode(uint16_t mode, uint8_t c
 
     if (!channels_[channel].motor) return false;
 
+    if (refuse_unconfigured("Mode switch")) return false;
     // Already in that mode (e.g. a controller deactivated and activated again
     // on the same command interface): nothing to switch, not a failure.
     if (channels_[channel].motor->getMode() != mode)
@@ -802,6 +817,7 @@ void NodeCanopen402Driver<NODETYPE>::diagnostic_callback(
   }
 
   stat.summary(this->diagnostic_collector_->getLevel(), this->diagnostic_collector_->getMessage());
+  this->add_boot_problem(stat);
   stat.add("device_state", this->diagnostic_collector_->getValue("DEVICE"));
   stat.add("nmt_state", this->diagnostic_collector_->getValue("NMT"));
   stat.add("emcy_state", this->diagnostic_collector_->getValue("EMCY"));

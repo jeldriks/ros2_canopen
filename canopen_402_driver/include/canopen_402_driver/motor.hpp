@@ -321,6 +321,8 @@ private:
   const int homing_timeout_seconds_;
 
   std::shared_ptr<LelyDriverBridge> driver;
+  // driver->boots() when the running init, enable, recover or mode switch began
+  std::atomic<uint32_t> request_boots_{0};
 
   // Channel support for multi-axis devices (CiA 402-2)
   const uint8_t channel_;

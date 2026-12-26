@@ -35,6 +35,7 @@ bool Motor402::isModeSupported(uint16_t mode)
 
 bool Motor402::enterModeAndWait(uint16_t mode)
 {
+  request_boots_ = driver->boots();
   bool okay = mode != MotorBase::Homing && switchMode(mode);
   return okay;
 }
@@ -292,6 +293,16 @@ bool Motor402::switchState(const State402::InternalState & target)
   target_state_ = target;
   while (state != target_state_)
   {
+    // The drive restarted: its position reference is gone, and the target is from before.
+    if (
+      target == State402::Operation_Enable &&
+      (!driver->is_booted() || driver->boots() != request_boots_))
+    {
+      RCLCPP_ERROR(
+        rclcpp::get_logger("canopen_402_driver"),
+        "The drive restarted, not enabling it (channel %u).", channel_);
+      return false;
+    }
     std::unique_lock lock(cw_mutex_);
     State402::InternalState next = State402::Unknown;
     bool success = Command402::setTransition(control_word_, state, target_state_, &next);
@@ -480,6 +491,7 @@ void Motor402::handleDiag()
 
 bool Motor402::handleInit()
 {
+  request_boots_ = driver->boots();
   for (std::unordered_map<uint16_t, AllocFuncType>::iterator it = mode_allocators_.begin();
        it != mode_allocators_.end(); ++it)
   {
@@ -570,6 +582,7 @@ bool Motor402::handleHalt()
 }
 bool Motor402::handleRecover()
 {
+  request_boots_ = driver->boots();
   start_fault_reset_ = true;
   {
     std::scoped_lock lock(mode_mutex_);
@@ -589,6 +602,7 @@ bool Motor402::handleRecover()
 }
 bool Motor402::handleEnable()
 {
+  request_boots_ = driver->boots();
   RCLCPP_INFO(rclcpp::get_logger("canopen_402_driver"), "Enable: Read State");
   if (!readState())
   {

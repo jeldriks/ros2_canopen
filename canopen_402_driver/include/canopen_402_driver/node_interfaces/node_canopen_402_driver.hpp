@@ -102,6 +102,9 @@ protected:
   // Shared configure logic for both rclcpp::Node and rclcpp_lifecycle::LifecycleNode
   void configure_common();
 
+  // Refuses a request that can enable the drive while its configuration is not written.
+  bool refuse_unconfigured(const char * request);
+
   // Helper to create per-channel services after configure
   void create_per_channel_services();
 

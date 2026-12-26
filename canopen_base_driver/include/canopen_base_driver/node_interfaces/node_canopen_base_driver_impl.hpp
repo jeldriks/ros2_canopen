@@ -411,6 +411,25 @@ bool NodeCanopenBaseDriver<NODETYPE>::remove_lely_driver()
 }
 
 template <class NODETYPE>
+std::string NodeCanopenBaseDriver<NODETYPE>::boot_problem()
+{
+  std::scoped_lock<std::mutex> lock(this->driver_mutex_);
+  return this->lely_driver_ ? this->lely_driver_->boot_problem() : "";
+}
+
+template <class NODETYPE>
+void NodeCanopenBaseDriver<NODETYPE>::add_boot_problem(
+  diagnostic_updater::DiagnosticStatusWrapper & stat)
+{
+  const std::string problem = boot_problem();
+  if (!problem.empty())
+  {
+    stat.summary(
+      diagnostic_msgs::msg::DiagnosticStatus::ERROR, "Device not configured: " + problem);
+  }
+}
+
+template <class NODETYPE>
 void NodeCanopenBaseDriver<NODETYPE>::nmt_listener()
 {
   std::optional<uint32_t> last_boots;
