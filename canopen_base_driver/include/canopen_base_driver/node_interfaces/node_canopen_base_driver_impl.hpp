@@ -267,6 +267,9 @@ void NodeCanopenBaseDriver<NODETYPE>::add_to_master()
 {
   RCLCPP_INFO(this->node_->get_logger(), "eds file %s", this->eds_.c_str());
   RCLCPP_INFO(this->node_->get_logger(), "bin file %s", this->bin_.c_str());
+  // Not on the event loop: reading a large EDS there silences the master for the other devices.
+  auto dictionary = std::make_shared<std::unique_ptr<ros2_canopen::DriverDictionary>>(
+    ros2_canopen::LelyDriverBridge::load_dictionary(this->eds_, this->bin_));
   std::shared_ptr<std::promise<std::shared_ptr<ros2_canopen::LelyDriverBridge>>> prom;
   prom = std::make_shared<std::promise<std::shared_ptr<ros2_canopen::LelyDriverBridge>>>();
   std::future<std::shared_ptr<ros2_canopen::LelyDriverBridge>> f = prom->get_future();
@@ -274,7 +277,7 @@ void NodeCanopenBaseDriver<NODETYPE>::add_to_master()
   // the event loop runs it.
   this->exec_->post(
     [prom, exec = this->exec_, master = this->master_, node_id = this->node_id_,
-     name = std::string(this->node_->get_name()), eds = this->eds_, bin = this->bin_,
+     name = std::string(this->node_->get_name()), dictionary,
      sdo_timeout = std::chrono::milliseconds(this->sdo_timeout_ms_),
      boot_timeout = std::chrono::milliseconds(this->boot_timeout_ms_)]()
     {
@@ -282,7 +285,7 @@ void NodeCanopenBaseDriver<NODETYPE>::add_to_master()
       try
       {
         prom->set_value(std::make_shared<ros2_canopen::LelyDriverBridge>(
-          *exec, *master, node_id, name, eds, bin, sdo_timeout, boot_timeout));
+          *exec, *master, node_id, name, std::move(*dictionary), sdo_timeout, boot_timeout));
       }
       catch (...)
       {

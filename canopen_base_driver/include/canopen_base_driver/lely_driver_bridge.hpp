@@ -420,24 +420,50 @@ public:
     ev_exec_t * exec, canopen::AsyncMaster & master, uint8_t id, std::string name, std::string eds,
     std::string bin, std::chrono::milliseconds timeout = 20ms,
     std::chrono::milliseconds boot_timeout = 20ms)
+  : LelyDriverBridge(exec, master, id, name, load_dictionary(eds, bin), timeout, boot_timeout)
+  {
+  }
+
+  /**
+   * @brief Construct a new Lely Bridge object from a loaded dictionary
+   *
+   * The bridge must be created on the event loop, which sends and receives nothing meanwhile.
+   * load_dictionary() can take longer than a heartbeat timeout, so call it before, elsewhere.
+   */
+  LelyDriverBridge(
+    ev_exec_t * exec, canopen::AsyncMaster & master, uint8_t id, std::string name,
+    std::unique_ptr<DriverDictionary> dictionary, std::chrono::milliseconds timeout,
+    std::chrono::milliseconds boot_timeout)
   : FiberDriver(exec, master, id),
+    dictionary_(std::move(dictionary)),
     rpdo_queue(new SafeQueue<COData>()),
     emcy_queue(new SafeQueue<COEmcy>())
   {
     nodeid = id;
     running = false;
     name_ = name;
-    dictionary_ = std::make_unique<DriverDictionary>(eds.c_str());
+    pdo_map_ = dictionary_->createPDOMapping();
+    sdo_timeout = timeout;
+    boot_timeout_ = boot_timeout;
+  }
+
+  /**
+   * @brief Read a device's EDS file and, if it exists, its BIN file (concise dcf)
+   *
+   * Can be called on any thread.
+   */
+  static std::unique_ptr<DriverDictionary> load_dictionary(
+    const std::string & eds, const std::string & bin)
+  {
+    auto dictionary = std::make_unique<DriverDictionary>(eds.c_str());
     struct stat buffer;
     if (stat(bin.c_str(), &buffer) == 0)
     {
       co_unsigned16_t * a = NULL;
       co_unsigned16_t * b = NULL;
-      dictionary_->readDCF(a, b, bin.c_str());
+      dictionary->readDCF(a, b, bin.c_str());
     }
-    pdo_map_ = dictionary_->createPDOMapping();
-    sdo_timeout = timeout;
-    boot_timeout_ = boot_timeout;
+    return dictionary;
   }
 
   /**

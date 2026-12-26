@@ -12,12 +12,19 @@
 //    See the License for the specific language governing permissions and
 //    limitations under the License.
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <future>
 #include <lely/ev/loop.hpp>
 #include <lely/io2/posix/poll.hpp>
 #include <lely/io2/sys/io.hpp>
 #include <lely/io2/sys/timer.hpp>
 #include <lely/io2/vcan.hpp>
+#include <memory>
 #include <rclcpp/executors.hpp>
+#include <string>
+#include <system_error>
 #include <thread>
 #include "canopen_base_driver/node_interfaces/node_canopen_base_driver.hpp"
 #include "gtest/gtest.h"
@@ -28,9 +35,14 @@ class PollDriver : public ros2_canopen::node_interfaces::NodeCanopenBaseDriver<r
 {
 public:
   using NodeCanopenBaseDriver::activated_;
+  using NodeCanopenBaseDriver::add_to_master;
+  using NodeCanopenBaseDriver::boot_timeout_ms_;
   using NodeCanopenBaseDriver::driver_mutex_;
+  using NodeCanopenBaseDriver::eds_;
   using NodeCanopenBaseDriver::emcy_queue_;
+  using NodeCanopenBaseDriver::exec_;
   using NodeCanopenBaseDriver::lely_driver_;
+  using NodeCanopenBaseDriver::master_;
   using NodeCanopenBaseDriver::nmt_listener;
   using NodeCanopenBaseDriver::nmt_state_publisher_thread_;
   using NodeCanopenBaseDriver::node_id_;
@@ -38,6 +50,7 @@ public:
   using NodeCanopenBaseDriver::non_transmit_timeout_;
   using NodeCanopenBaseDriver::poll_timer_callback;
   using NodeCanopenBaseDriver::rpdo_queue_;
+  using NodeCanopenBaseDriver::sdo_timeout_ms_;
   int rpdos = 0;
   void on_rpdo(ros2_canopen::COData) override { rpdos++; }
 };
@@ -91,6 +104,55 @@ TEST(NodeCanopenBaseDriver, NmtListenerEndsWhenLelyDriverIsRemoved)
   bridge->OnState(lely::canopen::NmtState::START);
   listener.join();
   EXPECT_EQ(nmt_id, 5);
+  rclcpp::shutdown();
+}
+
+// While one driver reads its EDS, the master must go on serving the devices that already run: they
+// are reset if their heartbeat is not handled in time. The EDS is a named pipe, so opening
+// it takes until the test opens the other end.
+TEST(NodeCanopenBaseDriver, EventLoopRunsWhileADriverIsLoaded)
+{
+  lely::io::IoGuard io_guard;
+  lely::io::Context ctx;
+  lely::io::Poll poll{ctx};
+  lely::ev::Loop loop{poll.get_poll()};
+  auto exec = std::make_shared<lely::ev::Executor>(loop.get_executor());
+  lely::io::Timer timer{poll, *exec, CLOCK_MONOTONIC};
+  lely::io::VirtualCanController ctrl{timer.get_clock()};
+  lely::io::VirtualCanChannel chan{ctx, *exec};
+  chan.open(ctrl);
+  auto master = std::make_shared<lely::canopen::AsyncMaster>(timer, chan, "master.dcf", "", 1);
+  master->Reset();
+  std::thread event_loop(
+    [&loop]
+    {
+      std::error_code ec;
+      loop.run(ec);
+    });
+
+  const std::string pipe = "slow_eds_" + std::to_string(getpid());
+  ASSERT_EQ(mkfifo(pipe.c_str(), 0600), 0);
+  rclcpp::init(0, nullptr);
+  auto node = std::make_shared<rclcpp::Node>("Node");
+  PollDriver driver(node.get());
+  driver.node_id_ = 2;
+  driver.eds_ = pipe;
+  driver.exec_ = exec;
+  driver.master_ = master;
+  driver.non_transmit_timeout_ = std::chrono::seconds(10);
+  driver.sdo_timeout_ms_ = driver.boot_timeout_ms_ = 100;
+  std::thread loading([&driver] { EXPECT_ANY_THROW(driver.add_to_master()); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));  // it waits for the pipe now
+
+  std::promise<void> ran;
+  exec->post([&ran] { ran.set_value(); });
+  EXPECT_EQ(ran.get_future().wait_for(std::chrono::seconds(1)), std::future_status::ready);
+
+  close(open(pipe.c_str(), O_WRONLY));  // the driver reads an empty file now
+  loading.join();
+  unlink(pipe.c_str());
+  loop.stop();
+  event_loop.join();
   rclcpp::shutdown();
 }
 
