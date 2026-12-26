@@ -1,0 +1,16 @@
+options:
+  dcf_path: "restore"
+
+master:
+  node_id: 1
+
+drive:
+  node_id: 2
+  dcf: "drive.eds"
+  heartbeat_producer: 50
+  restore_configuration: 1
+  heartbeat_multiplier: 10
+  sdo:
+    - {index: 0x2000, sub_index: 0, value: 11}
+    - {index: 0x2001, sub_index: 0, value: 22}
+    - {index: 0x2002, sub_index: 0, value: 33}

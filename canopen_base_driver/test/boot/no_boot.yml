@@ -1,0 +1,10 @@
+options:
+  dcf_path: "no_boot"
+
+master:
+  node_id: 1
+
+drive:
+  node_id: 2
+  dcf: "drive.eds"
+  boot: false

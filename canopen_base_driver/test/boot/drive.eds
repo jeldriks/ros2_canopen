@@ -1,0 +1,149 @@
+[FileInfo]
+FileName=drive.eds
+FileVersion=1
+FileRevision=0
+EDSVersion=4.0
+Description=Device with a heartbeat and three parameters the master configures
+
+[DeviceInfo]
+VendorName=ROS-Industrial
+VendorNumber=0x00000555
+ProductName=Boot test device
+BaudRate_10=0
+BaudRate_20=0
+BaudRate_50=0
+BaudRate_125=0
+BaudRate_250=0
+BaudRate_500=0
+BaudRate_800=0
+BaudRate_1000=1
+SimpleBootUpMaster=0
+SimpleBootUpSlave=1
+Granularity=8
+DynamicChannelsSupported=0
+GroupMessaging=0
+NrOfRXPDO=0
+NrOfTXPDO=0
+LSS_Supported=0
+
+[DummyUsage]
+Dummy0001=0
+Dummy0002=0
+Dummy0003=0
+Dummy0004=0
+Dummy0005=0
+Dummy0006=0
+Dummy0007=0
+
+[MandatoryObjects]
+SupportedObjects=3
+1=0x1000
+2=0x1001
+3=0x1018
+
+[OptionalObjects]
+SupportedObjects=3
+1=0x1011
+2=0x1017
+3=0x1F80
+
+[ManufacturerObjects]
+SupportedObjects=3
+1=0x2000
+2=0x2001
+3=0x2002
+
+[1000]
+ParameterName=Device Type
+ObjectType=0x07
+DataType=0x0007
+AccessType=const
+DefaultValue=0
+PDOMapping=0
+
+[1001]
+ParameterName=Error Register
+ObjectType=0x07
+DataType=0x0005
+AccessType=ro
+DefaultValue=0
+PDOMapping=0
+
+[1018]
+SubNumber=2
+ParameterName=Identity Object
+ObjectType=0x09
+
+[1018sub0]
+ParameterName=Highest sub-index supported
+ObjectType=0x07
+DataType=0x0005
+AccessType=const
+DefaultValue=1
+PDOMapping=0
+
+[1018sub1]
+ParameterName=Vendor-ID
+ObjectType=0x07
+DataType=0x0007
+AccessType=ro
+DefaultValue=0x00000555
+PDOMapping=0
+
+[1011]
+ParameterName=Restore default parameters
+ObjectType=0x08
+SubNumber=2
+
+[1011sub0]
+ParameterName=Highest sub-index supported
+ObjectType=0x07
+DataType=0x0005
+AccessType=const
+DefaultValue=1
+
+[1011sub1]
+ParameterName=Restore all default parameters
+ObjectType=0x07
+DataType=0x0007
+AccessType=rw
+DefaultValue=1
+
+[1017]
+ParameterName=Producer heartbeat time
+ObjectType=0x07
+DataType=0x0006
+AccessType=rw
+DefaultValue=0
+PDOMapping=0
+
+[1F80]
+ParameterName=NMT startup, the device waits for the master
+ObjectType=0x07
+DataType=0x0007
+AccessType=rw
+DefaultValue=0x00000004
+
+[2000]
+ParameterName=Parameter 0
+ObjectType=0x07
+DataType=0x0007
+AccessType=rw
+DefaultValue=0
+PDOMapping=0
+
+[2001]
+ParameterName=Parameter 1
+ObjectType=0x07
+DataType=0x0007
+AccessType=rw
+DefaultValue=0
+PDOMapping=0
+
+[2002]
+ParameterName=Parameter 2
+ObjectType=0x07
+DataType=0x0007
+AccessType=rw
+DefaultValue=0
+PDOMapping=0

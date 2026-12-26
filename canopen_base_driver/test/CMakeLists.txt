@@ -47,6 +47,25 @@ target_link_libraries(test_base_driver_component
 ament_add_gtest(test_lely_driver_bridge test_lely_driver_bridge.cpp)
 target_link_libraries(test_lely_driver_bridge lely_driver_bridge)
 
+# Buses with one device that has a heartbeat and parameters in its concise DCF.
+foreach(bus plain restore keep_alive no_boot nmt_inhibit)
+  set(boot_dir ${CMAKE_CURRENT_BINARY_DIR}/${bus})
+  add_custom_command(
+    OUTPUT ${boot_dir}/master.dcf
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${boot_dir}
+    COMMAND dcfgen -d ${boot_dir}/ -rS ${bus}.yml
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/boot
+    DEPENDS boot/${bus}.yml boot/drive.eds
+  )
+  list(APPEND boot_dcfs ${boot_dir}/master.dcf)
+endforeach()
+add_custom_target(test_device_boot_dcf DEPENDS ${boot_dcfs})
+ament_add_gtest(test_device_boot test_device_boot.cpp TIMEOUT 120)
+target_link_libraries(test_device_boot node_canopen_base_driver)
+add_dependencies(test_device_boot test_device_boot_dcf)
+target_compile_definitions(test_device_boot PRIVATE
+  BOOT_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/boot"
+)
 
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/master.dcf ${CMAKE_CURRENT_SOURCE_DIR}/slave_types.eds
   DESTINATION ${CMAKE_CURRENT_BINARY_DIR})

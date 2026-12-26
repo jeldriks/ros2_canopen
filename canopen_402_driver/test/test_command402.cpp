@@ -382,7 +382,13 @@ protected:
           std::chrono::seconds(1));
         master_->Reset();
       });
-    ASSERT_TRUE(bridge_->wait_for_boot());
+    // The master's reset to all may restart the drive during its boot, which is then repeated.
+    for (int i = 0; i < 500 && !bridge_->is_booted(); ++i)
+    {
+      bridge_->supervise_boot();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    ASSERT_TRUE(bridge_->is_booted());
     motor_ = std::make_shared<ros2_canopen::Motor402>(bridge_, S::Operation_Enable, 0);
     motor_->set_diagnostic_status_msgs(nullptr, false);
     set_state(S::Switch_On_Disabled);
@@ -392,10 +398,11 @@ protected:
   {
     motor_.reset();
     on_loop([this] { bridge_.reset(); });
-    loop_.stop();
-    loop_thread_.join();
+    // Before the loop stops: their destructors wait for tasks that run there.
     master_.reset();
     drive_.reset();
+    loop_.stop();
+    loop_thread_.join();
   }
 
   // The bridge is a FiberDriver: its fiber executor belongs to the thread that runs the loop.

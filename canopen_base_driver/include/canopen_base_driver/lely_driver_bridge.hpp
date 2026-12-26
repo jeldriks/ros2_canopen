@@ -35,6 +35,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "canopen_core/exchange.hpp"
@@ -302,7 +303,9 @@ protected:
   std::shared_ptr<SafeQueue<COEmcy>> emcy_queue;
 
   // BOOT synchronisation items
+  // The last boot wrote the whole configuration, and the device was not lost or restarted since.
   std::atomic<bool> booted{false};
+  std::atomic<uint32_t> boots_{0};
   char boot_status = 0;
   // Set by OnBoot(), consumed by wait_for_boot(); guarded by boot_mtex.
   bool boot_done_ = false;
@@ -311,6 +314,27 @@ protected:
   std::condition_variable boot_cond;
   std::mutex boot_mtex;
   std::chrono::milliseconds boot_timeout_;
+  // From the master's object 0x1F81: whether it boots the device at all, and how often it resets
+  // the device itself in a boot, before it writes the configuration.
+  bool master_boots_ = false;
+  int resets_in_boot_ = 0;
+  // The rest is guarded by boot_mtex, too.
+  // A boot runs. More boot-up messages than expected mean that written parameters are gone.
+  bool booting_ = false;
+  int expected_boot_ups_ = 0;
+  bool restarted_in_boot_ = false;
+  // reset_to_boot() was called and no boot-up message followed yet.
+  bool reset_pending_ = false;
+  // A boot-up message or the end of a boot was seen since this driver exists.
+  bool boot_seen_ = false;
+  bool boot_discarded_ = false;  // see boot_discarded()
+  // The heartbeat came back after a timeout, but no boot-up message.
+  bool heard_again_ = false;
+  // For supervise_boot(): why the device is not booted, until when to wait, resets sent so far.
+  std::string boot_problem_ = "It has not booted yet.";
+  std::chrono::steady_clock::time_point boot_deadline_;
+  int boot_resets_ = 0;
+  bool boot_given_up_ = false;
 
   // Set while the master's heartbeat consumer reports a timeout for this device.
   std::atomic<bool> heartbeat_timeout_{false};
@@ -402,6 +426,9 @@ protected:
 
   // void OnConfig(::std::function<void(::std::error_code ec)> res) noexcept override;
 
+  // A boot-up message of a device that the master boots.
+  void on_boot_up();
+
 public:
   using FiberDriver::FiberDriver;
 
@@ -445,6 +472,15 @@ public:
     pdo_map_ = dictionary_->createPDOMapping();
     sdo_timeout = timeout;
     boot_timeout_ = boot_timeout;
+    std::error_code ec;
+    const uint32_t assignment = this->master[0x1F81][id].Read<uint32_t>(ec);
+    master_boots_ = assignment & 0x04;
+    // Bit 4: reset_communication: false, bit 7: restore_configuration.
+    resets_in_boot_ = ((assignment & 0x10) ? 1 : 0) + ((assignment & 0x80) ? 1 : 0);
+    // The master boots its devices without waiting for their drivers. A restart in a boot that
+    // began before this is not noticed, except by a missing heartbeat: Lely cannot be asked.
+    booted = IsReady();
+    boot_deadline_ = std::chrono::steady_clock::now() + boot_timeout_;
   }
 
   /**
@@ -469,6 +505,7 @@ public:
   /**
    * @brief Whether the device's heartbeat timed out since the last reset_heartbeat_lost()
    *
+   * Also set when a device that the master boots has restarted, with or without a heartbeat.
    * Only meaningful if the device produces a heartbeat (heartbeat_producer in
    * the bus configuration). Stays set when the heartbeat is received again or
    * the device boots again, so a short loss is not missed.
@@ -478,15 +515,15 @@ public:
   /**
    * @brief Clear a heartbeat loss reported by heartbeat_lost()
    *
-   * Fails and keeps it reported while the heartbeat is still missing, i.e. until
-   * it is received again or the device booted successfully.
+   * Fails and keeps it reported while the heartbeat is still missing, i.e. until it is received
+   * again, and while the device is not booted: the master resets a device it lost.
    */
   bool reset_heartbeat_lost()
   {
     heartbeat_lost_.store(false);
     // OnHeartbeat() sets heartbeat_timeout_ before heartbeat_lost_, so a concurrent timeout
     // is either seen here or sets heartbeat_lost_ again afterwards.
-    if (heartbeat_timeout_.load())
+    if (heartbeat_timeout_.load() || !booted.load())
     {
       heartbeat_lost_.store(true);
       return false;
@@ -797,8 +834,6 @@ public:
     {
       throw std::system_error(static_cast<int>(boot_status), LelyBridgeErrCategory(), "Boot Issue");
     }
-
-    booted.store(true);
     return true;
   }
 
@@ -826,12 +861,75 @@ public:
   }
 
   /**
+   * @brief Reset the device, so that its boot-up message starts a new boot
+   *
+   * Boot() after the reset would be too early: the reset may still wait in the master, and what is
+   * written before the device receives it is lost. wait_for_boot() ignores a boot that ends before.
+   */
+  void reset_to_boot()
+  {
+    {
+      std::scoped_lock<std::mutex> lck(boot_mtex);
+      reset_pending_ = master_boots_;
+      booted.store(false);
+      boot_done_ = false;
+    }
+    nmt_command(canopen::NmtCommand::RESET_NODE);
+    if (!master_boots_) Boot();  // writes nothing, and succeeds without the device
+  }
+
+  /**
    * @brief Indicates if Device is booted
+   *
+   * False from a heartbeat timeout or a restart of the device until its configuration was
+   * written again.
    *
    * @return true
    * @return false
    */
   bool is_booted() { return booted.load(); }
+
+  /**
+   * @brief Whether a boot runs that started since this driver exists
+   */
+  bool is_booting()
+  {
+    std::scoped_lock<std::mutex> lck(boot_mtex);
+    return booting_;
+  }
+
+  /**
+   * @brief Whether a boot failed only because an older one might have been running, true once
+   */
+  bool boot_discarded()
+  {
+    std::scoped_lock<std::mutex> lck(boot_mtex);
+    return std::exchange(boot_discarded_, false);
+  }
+
+  /**
+   * @brief Reset a device that is not booted again within the boot timeout
+   *
+   * To be called regularly. The master boots a device on its boot-up message, but only once, and
+   * the message or the reset before it can be lost. Gives up after three resets; the device is
+   * still booted if it restarts later. A boot that still runs is only reported: Lely starts no
+   * other one meanwhile, so a reset would spoil it.
+   *
+   * @return What happened, once, to be logged by the caller; empty if there is nothing to do.
+   */
+  std::string supervise_boot();
+
+  // How often the device was booted successfully since this driver exists.
+  uint32_t boots() const { return boots_.load(); }
+
+  /**
+   * @brief Why the device is not booted; empty if it is
+   */
+  std::string boot_problem()
+  {
+    std::scoped_lock<std::mutex> lck(boot_mtex);
+    return booted.load() ? "" : boot_problem_;
+  }
 
   template <typename T>
   void submit_write(COData data)

@@ -105,12 +105,12 @@ but come from the lely core library. Below you find a list of possible configura
   sync_window;	The SYNC window length in μs (default: 0, see object 1007).
   sync_overflow;	The SYNC counter overflow value (default: 0, see object 1019).
   error_behavior;	A dictionary of error behaviors for different classes or errors (default: {1: 0x00}, see object 1029).
-  nmt_inhibit_time;	The NMT inhibit time in multiples of 100 μs (default: 0, see object 102A).
+  nmt_inhibit_time;	The NMT inhibit time in multiples of 100 μs (default: 0, see object 102A). The resets of lost nodes wait in this queue, too: keep this time multiplied by the number of nodes well below 1 s and below boot_timeout_ms, or a late reset hits a drive that is ready again.
   start;	Specifies whether the master shall switch into the NMT operational state by itself (default: true, see bit 2 in object 1F80).
   start_nodes;	Specifies whether the master shall start the slaves (default: true, see bit 3 in object 1F80).
   start_all_nodes;	Specifies whether the master shall start all nodes simultaneously (default: false, see bit 1 in object 1F80).
   reset_all_nodes;	Specifies whether all slaves shall be reset in case of an error event on a mandatory slave (default: false, see bit 4 in object 1F80).
-  stop_all_nodes;	Specifies whether all slaves shall be stopped in case of an error event on a mandatory slave (default: false, see bit 6 in object 1F80).
+  stop_all_nodes;	Specifies whether all slaves shall be stopped in case of an error event on a mandatory slave (default: false, see bit 6 in object 1F80). The driver of a lost slave still resets it, and the master then boots and starts that one.
   boot_time;	The timeout for booting mandatory slaves in ms (default: 0, see object 1F89).
   boot_timeout;	The SDO timeout in ms for each request of the master while it boots and checks a slave (default: 2000ms). The time to wait for mandatory slaves is boot_time.
 
@@ -148,13 +148,13 @@ device.
   tpdo;	The Transmit-PDO configuration (see below).
   boot;	Specifies whether the slave will be configured and booted by the master (default: true, see bit 2 in object 1F81).
   mandatory;	Specifies whether the slave is mandatory (default: false, see bit 3 in object 1F81).
-  reset_communication;	Specifies whether the NMT reset communication command may be sent to the slave (default: true, see bit 4 in object 1F81).
+  reset_communication;	Specifies whether the NMT reset communication command may be sent to the slave (default: true, see bit 4 in object 1F81). With false, the master does not configure a slave that is already operational, also not after the slave has restarted by itself.
   software_file;	The name of the file containing the firmware (default: "", see object 1F58).
   software_version;	The expected software version (default: 0x00000000, see object 1F55).
   configuration_file;	The name of the file containing the configuration (default: "<dcf_path>/<name>.bin" (where <name> is the section name), see object 1F22).
   restore_configuration;	The sub-index of object 1011 to be used when restoring the configuration (default: 0x00).
   sdo_timeout_ms; The timeout to use for SDO reads/writes to this device. (default: 20ms)
-  boot_timeout_ms; The time in ms the driver waits for the master to report that this device booted, per attempt. The driver tries 3 times and resets the node between attempts (default: 1000ms).
+  boot_timeout_ms; The time in ms the driver waits for the master to report that this device booted, per attempt. The driver tries 3 times and resets the node between attempts (default: 1000ms). Also applies when the node restarts later: choose it longer than the node needs to restart and to be configured. A drive that is lost or does not finish its boot is reset, first by the master and then up to three times by the driver. The driver also resets a drive that was only unplugged for a moment, one second after its heartbeat is back, even if it kept its configuration and is enabled: it cannot tell this from a restart. With a heartbeat consumer time (heartbeat_producer times heartbeat_multiplier) of 1 s or more, a drive that is still restarting may be reset once more. A reset may switch the motor off while the drive holds a load.
   sdo;	Additional SDO requests to be sent during configuration (see below).
 
 

@@ -86,6 +86,7 @@ void LelyDriverBridge::OnState(canopen::NmtState state) noexcept
   if (st == canopen::NmtState::BOOTUP)
   {
     st = canopen::NmtState::START;
+    if (master_boots_) on_boot_up();
   }
 
   if (!nmt_state_is_set.load())
@@ -100,24 +101,70 @@ void LelyDriverBridge::OnState(canopen::NmtState state) noexcept
   }
 }
 
+void LelyDriverBridge::on_boot_up()
+{
+  std::scoped_lock<std::mutex> lck(boot_mtex);
+  if (!booting_)
+  {
+    // The master boots the device now.
+    booting_ = true;
+    expected_boot_ups_ = resets_in_boot_;
+    // Or does a boot from before this driver go on, which has lost what it wrote? Reset once more.
+    restarted_in_boot_ = reset_pending_ && !boot_seen_;
+    if (restarted_in_boot_) boot_discarded_ = true;
+    if (boot_given_up_) boot_resets_ = 0;  // it was switched off meanwhile
+  }
+  else if (expected_boot_ups_-- <= 0)
+  {
+    restarted_in_boot_ = true;
+  }
+  boot_seen_ = true;
+  reset_pending_ = false;
+  heard_again_ = false;
+  boot_done_ = false;
+  if (booted.exchange(false))
+  {
+    boot_resets_ = 0;
+    heartbeat_lost_.store(true);  // without its configuration it may never send one again
+  }
+  boot_problem_ = "It restarted.";
+  boot_deadline_ = std::chrono::steady_clock::now() + boot_timeout_;
+  boot_given_up_ = false;
+}
+
 void LelyDriverBridge::OnBoot(canopen::NmtState st, char es, const ::std::string & what) noexcept
 {
   FiberDriver::OnBoot(st, es, what);
   std::unique_lock<std::mutex> lck(boot_mtex);
-  // Under boot_mtex, so wait_for_boot() sees booted and boot_done_ change together.
-  if (es == 0)
-  {
-    booted.store(true);
-  }
-  // Lely restarts heartbeat consumption after a boot without a "resolved" event.
-  // 'L' (slave was already operational) counts as booted, as in wait_for_boot().
-  if (es == 0 || es == 'L')
-  {
-    heartbeat_timeout_.store(false);
-  }
+  booting_ = false;
+  boot_seen_ = true;
+  if (reset_pending_) return;  // the device is about to lose what this boot wrote
   this->boot_state = st;
   this->boot_status = es;
   this->boot_what = what;
+  if ((es == 0 || es == 'L') && restarted_in_boot_)
+  {
+    this->boot_status = static_cast<char>(LelyBridgeErrc::ConfigurationDownloadFailed);
+    this->boot_what = "It restarted after its configuration was written.";
+  }
+  restarted_in_boot_ = false;
+  // Under boot_mtex, so wait_for_boot() sees booted and boot_done_ change together.
+  // 'L' (slave was already operational) counts as booted, as in wait_for_boot().
+  if (boot_status == 0 || boot_status == 'L')
+  {
+    booted.store(true);
+    ++boots_;
+    boot_resets_ = 0;
+    // Lely restarts heartbeat consumption after a boot without a "resolved" event.
+    heartbeat_timeout_.store(false);
+  }
+  else
+  {
+    booted.store(false);
+    boot_problem_ = boot_what;
+    boot_deadline_ = std::chrono::steady_clock::now();
+    boot_given_up_ = false;
+  }
   this->boot_done_ = true;
   boot_cond.notify_all();
 }
@@ -128,11 +175,28 @@ void LelyDriverBridge::OnHeartbeat(bool occurred) noexcept
   heartbeat_timeout_.store(occurred);
   if (occurred)
   {
+    {
+      // The master resets the device now. It boots again, or supervise_boot() resets it once more.
+      std::scoped_lock<std::mutex> lck(boot_mtex);
+      boot_done_ = false;
+      if (booted.exchange(false)) boot_resets_ = 0;
+      heard_again_ = false;
+      boot_problem_ = "Its heartbeat timed out.";
+      boot_deadline_ = std::chrono::steady_clock::now() + boot_timeout_;
+      boot_given_up_ = false;
+    }
     heartbeat_lost_.store(true);
     RCLCPP_WARN(rclcpp::get_logger(name_), "Heartbeat timeout.");
   }
   else
   {
+    {
+      // It runs on, so the reset or its boot-up message is lost. Wait a second to be sure: the
+      // reset may still be queued, and a device that restarts now misses its heartbeat before.
+      std::scoped_lock<std::mutex> lck(boot_mtex);
+      heard_again_ = !booted && !booting_;
+      if (heard_again_) boot_deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    }
     RCLCPP_INFO(rclcpp::get_logger(name_), "Heartbeat received again.");
   }
 }
@@ -148,6 +212,52 @@ void LelyDriverBridge::OnHeartbeat(bool occurred) noexcept
 //       FiberDriver::OnConfig(res);
 //     });
 // }
+
+std::string LelyDriverBridge::supervise_boot()
+{
+  constexpr int max_resets = 3;
+  std::string message;
+  {
+    std::scoped_lock<std::mutex> lck(boot_mtex);
+    if (
+      booted.load() || (boot_given_up_ && !heard_again_) ||
+      std::chrono::steady_clock::now() < boot_deadline_)
+    {
+      return "";
+    }
+    message = "The device is not configured: " + boot_problem_;
+    if (booting_)
+    {
+      boot_given_up_ = true;  // until OnBoot()
+      return message + " Its boot still runs after the boot timeout.";
+    }
+    if (heard_again_)
+    {
+      // It was cut off and has not received the resets so far.
+      heard_again_ = false;
+      boot_given_up_ = false;
+      boot_resets_ = 0;
+    }
+    if (boot_resets_ == max_resets)
+    {
+      boot_given_up_ = true;
+      return message + " Giving up after " + std::to_string(max_resets) + " resets.";
+    }
+    ++boot_resets_;
+    boot_deadline_ = std::chrono::steady_clock::now() + boot_timeout_;
+  }
+  try
+  {
+    // The boot-up message that follows starts the boot. Starting it here could write parameters
+    // to a drive that missed the reset and is still enabled.
+    nmt_command(canopen::NmtCommand::RESET_NODE);
+  }
+  catch (const std::exception & e)
+  {
+    return message + " Could not reset it: " + e.what();
+  }
+  return message + " Resetting it.";
+}
 
 void LelyDriverBridge::OnRpdoWrite(uint16_t idx, uint8_t subidx) noexcept
 {

@@ -120,10 +120,10 @@ public:
   virtual void remove_from_master() = 0;
 
   /**
-   * @brief Whether the master reported a heartbeat timeout for the device since the last
-   * reset_heartbeat_lost()
+   * @brief Whether the master reported a heartbeat timeout or a restart of the device since the
+   * last reset_heartbeat_lost()
    *
-   * Always false for devices whose heartbeat is not monitored (no heartbeat_producer).
+   * A heartbeat timeout is reported only if the heartbeat is monitored (heartbeat_producer).
    */
   virtual bool heartbeat_lost() { return false; }
 

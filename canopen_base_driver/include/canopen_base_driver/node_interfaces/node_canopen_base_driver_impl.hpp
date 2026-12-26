@@ -17,6 +17,8 @@
 #include "canopen_base_driver/node_interfaces/node_canopen_base_driver.hpp"
 #include "canopen_core/driver_error.hpp"
 
+#include <optional>
+
 using namespace ros2_canopen::node_interfaces;
 
 template <class NODETYPE>
@@ -324,14 +326,27 @@ void NodeCanopenBaseDriver<NODETYPE>::add_to_master()
       }
       catch (const std::exception & e)
       {
-        RCLCPP_ERROR(
-          this->node_->get_logger(), "Boot attempt %d failed: %s", boot_attempts, e.what());
+        if (this->lely_driver_->boot_discarded())
+        {
+          boot_attempts--;
+          RCLCPP_WARN(
+            this->node_->get_logger(),
+            "This boot does not count, an older one may still have been running.");
+        }
+        else
+        {
+          RCLCPP_ERROR(
+            this->node_->get_logger(), "Boot attempt %d failed: %s", boot_attempts, e.what());
+        }
 
-        if (boot_attempts < max_boot_attempts)
+        if (boot_attempts < max_boot_attempts && this->lely_driver_->is_booting())
+        {
+          RCLCPP_WARN(this->node_->get_logger(), "The boot still runs, waiting for it.");
+        }
+        else if (boot_attempts < max_boot_attempts)
         {
           RCLCPP_INFO(this->node_->get_logger(), "Sending NMT reset before retrying boot");
-          this->lely_driver_->nmt_command(canopen::NmtCommand::RESET_NODE);
-          this->lely_driver_->Boot();  // Trigger boot again
+          this->lely_driver_->reset_to_boot();
           RCLCPP_WARN(this->node_->get_logger(), "Retrying boot configuration...");
         }
         else
@@ -398,6 +413,7 @@ bool NodeCanopenBaseDriver<NODETYPE>::remove_lely_driver()
 template <class NODETYPE>
 void NodeCanopenBaseDriver<NODETYPE>::nmt_listener()
 {
+  std::optional<uint32_t> last_boots;
   while (rclcpp::ok())
   {
     std::future<lely::canopen::NmtState> f;
@@ -409,9 +425,25 @@ void NodeCanopenBaseDriver<NODETYPE>::nmt_listener()
       if (!this->lely_driver_) return;
       f = this->lely_driver_->async_request_nmt();
     }
-    while (f.wait_for(this->non_transmit_timeout_) != std::future_status::ready)
+    while (f.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready)
     {
-      if (!this->activated_.load()) return;
+      std::string problem;
+      uint32_t boots;
+      {
+        std::scoped_lock<std::mutex> lock(this->driver_mutex_);
+        if (!this->lely_driver_ || !rclcpp::ok()) return;
+        problem = this->lely_driver_->supervise_boot();
+        boots = this->lely_driver_->boots();
+      }
+      // Not under driver_mutex_: a blocked log must not block the threads that need the driver.
+      if (!problem.empty()) RCLCPP_ERROR(this->node_->get_logger(), "%s", problem.c_str());
+      if (last_boots && *last_boots != boots)
+      {
+        RCLCPP_WARN(
+          this->node_->get_logger(),
+          "The device is configured again. The restart may have cleared its position reference.");
+      }
+      last_boots = boots;
     }
     try
     {

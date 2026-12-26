@@ -144,8 +144,9 @@ class TestHeartbeatTimeout(unittest.TestCase):
         finally:
             self.node.destroy_subscription(sub)
 
-        # The heartbeat is back, so re-activation succeeds.
-        self.assertTrue(self.activate())
+        # The heartbeat is back; re-activation succeeds once the master, which reset the slave,
+        # has configured it again.
+        self.assertTrue(self.wait_for(self.activate, 10.0))
         self.assertEqual(self.hardware_state(), active)
 
     def test_2_deactivate_on_heartbeat_timeout(self):
