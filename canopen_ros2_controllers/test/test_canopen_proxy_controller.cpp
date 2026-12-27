@@ -211,6 +211,45 @@ TEST_F(CanopenProxyControllerTest, nmt_service_answers_when_interfaces_are_relea
   }
 }
 
+// The reset makes the hardware inactive in the next cycle, before the service looks again.
+TEST_F(CanopenProxyControllerTest, nmt_reset_service_reports_a_reset_that_deactivates)
+{
+  SetUpController();
+  rclcpp::executors::MultiThreadedExecutor executor;
+  executor.add_node(controller_->get_node()->get_node_base_interface());
+  executor.add_node(service_caller_node_->get_node_base_interface());
+  ASSERT_EQ(
+    controller_->CanopenProxyController::on_configure(rclcpp_lifecycle::State()), NODE_SUCCESS);
+  ASSERT_EQ(controller_->on_activate(rclcpp_lifecycle::State()), NODE_SUCCESS);
+  auto & command = controller_->command_interfaces_[CommandInterfaces::NMT_RESET];
+  auto & feedback = controller_->command_interfaces_[CommandInterfaces::NMT_RESET_FBK];
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  ASSERT_TRUE(command.set_value(nan));
+  ASSERT_TRUE(feedback.set_value(nan));
+
+  std::thread hardware(
+    [&]
+    {
+      for (int i = 0; i < 1000 && command.get_optional<double>().value_or(nan) != 1.0; ++i)
+      {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      EXPECT_TRUE(command.set_value(nan));  // sent
+      EXPECT_TRUE(feedback.set_value(1.0));
+      EXPECT_EQ(controller_->on_deactivate(rclcpp_lifecycle::State()), NODE_SUCCESS);
+      controller_->release_interfaces();
+    });
+  auto client = service_caller_node_->create_client<ControllerModeSrvType>(
+    "/test_canopen_ros2_controllers/nmt_reset_node");
+  EXPECT_TRUE(client->wait_for_service(std::chrono::seconds(1)));
+  auto future = client->async_send_request(std::make_shared<ControllerModeSrvType::Request>());
+  EXPECT_EQ(
+    executor.spin_until_future_complete(future, std::chrono::seconds(2)),
+    rclcpp::FutureReturnCode::SUCCESS);
+  hardware.join();
+  EXPECT_TRUE(future.get()->success);
+}
+
 // The CiA 402 trigger services exist from on_init(), so they can be called on a loaded controller
 // that never got its command interfaces.
 TEST_F(CanopenProxyControllerTest, cia402_trigger_service_answers_while_inactive)

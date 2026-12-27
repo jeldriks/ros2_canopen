@@ -173,6 +173,7 @@ controller_interface::CallbackReturn CanopenProxyController::on_configure(
       return;
     }
     const auto logger = get_node()->get_logger();
+    nmt_reset_fbk_ = std::numeric_limits<double>::quiet_NaN();
     if (!command_interfaces_[CommandInterfaces::NMT_RESET].set_value(kCommandValue))
     {
       RCLCPP_WARN(logger, "Failed to set NMT reset command");
@@ -189,17 +190,20 @@ controller_interface::CallbackReturn CanopenProxyController::on_configure(
       std::this_thread::sleep_for(std::chrono::milliseconds(kLoopPeriodMS));
     }
 
-    if (!active())
-    {
-      response->message = "controller is not active";
-      return;
-    }
+    auto reset_feedback =
+      active() ? command_interfaces_[CommandInterfaces::NMT_RESET_FBK].get_optional<double>()
+               : std::nullopt;
+    // Deactivated meanwhile, perhaps by the reset itself: on_deactivate() has kept the feedback.
+    if (!reset_feedback || std::isnan(*reset_feedback)) reset_feedback = nmt_reset_fbk_.load();
     // report success
-    const auto reset_feedback =
-      command_interfaces_[CommandInterfaces::NMT_RESET_FBK].get_optional<double>();
-    if (reset_feedback && !std::isnan(*reset_feedback))
+    if (!std::isnan(*reset_feedback))
     {
       response->success = static_cast<bool>(*reset_feedback);
+    }
+    if (!active())
+    {
+      if (!response->success) response->message = "controller is not active";
+      return;
     }
     // reset to nan
     if (!command_interfaces_[CommandInterfaces::NMT_RESET_FBK].set_value(
@@ -340,6 +344,11 @@ controller_interface::CallbackReturn CanopenProxyController::on_activate(
 controller_interface::CallbackReturn CanopenProxyController::on_deactivate(
   const rclcpp_lifecycle::State & /*previous_state*/)
 {
+  // For the reset service: a reset can deactivate the hardware before the service sees it.
+  nmt_reset_fbk_ =
+    command_interfaces_[CommandInterfaces::NMT_RESET_FBK].get_optional<double>().value_or(
+      std::numeric_limits<double>::quiet_NaN());
+
   // instead of a loop
   auto warn_on_failure = [&](bool ok, const char * name)
   {

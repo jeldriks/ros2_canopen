@@ -15,6 +15,8 @@
 #ifndef CANOPEN_ROS2_CONTROLLERS__CANOPEN_PROXY_CONTROLLER_HPP_
 #define CANOPEN_ROS2_CONTROLLERS__CANOPEN_PROXY_CONTROLLER_HPP_
 
+#include <atomic>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -119,6 +121,8 @@ protected:
 
   // NMT reset service
   rclcpp::Service<ControllerStartResetSrvType>::SharedPtr nmt_state_reset_service_;
+  // Its feedback when the controller was deactivated, NaN if there was none
+  std::atomic<double> nmt_reset_fbk_{std::numeric_limits<double>::quiet_NaN()};
   // NMT start service
   rclcpp::Service<ControllerStartResetSrvType>::SharedPtr nmt_state_start_service_;
   // SDO read service

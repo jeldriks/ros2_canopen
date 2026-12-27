@@ -56,6 +56,7 @@ class TestableCanopenProxyController : public canopen_ros2_controllers::CanopenP
   FRIEND_TEST(CanopenProxyControllerTest, test_setting_slow_mode_service);
   FRIEND_TEST(CanopenProxyControllerTest, test_update_logic_fast);
   FRIEND_TEST(CanopenProxyControllerTest, test_update_logic_slow);
+  FRIEND_TEST(CanopenProxyControllerTest, nmt_reset_service_reports_a_reset_that_deactivates);
 
 public:
   controller_interface::CallbackReturn on_configure(
