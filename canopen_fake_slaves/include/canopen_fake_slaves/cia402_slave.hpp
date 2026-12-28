@@ -179,6 +179,7 @@ protected:
     SoftwarePositionLimits = 0x607D,
     ProfileVelocity = 0x6081,
     ProfileAcceleration = 0x6083,
+    HomingMethod = 0x6098,
     InterpolationDataRecord = 0x60C1,
     InterpolationTimePeriod = 0x60C2,
     PositionOffset = 0x60B0,
@@ -191,6 +192,7 @@ protected:
   std::atomic<bool> is_new_set_point;
   std::atomic<int8_t> operation_mode;
   std::atomic<int8_t> old_operation_mode{No_Mode};
+  std::atomic<bool> homed{false};  // homing attained: kept until the next homing starts
 
   std::mutex w_mutex;
   uint16_t status_word;
@@ -472,38 +474,42 @@ protected:
 
   void run_homing_mode()
   {
-    bool homed = false;
+    bool started = false;
     while ((state.load() == InternalState::Operation_Enable) && (operation_mode.load() == Homing) &&
            (rclcpp::ok()))
     {
-      bool start_homing = control_word & CW_Operation_mode_specific0;
+      const bool start_homing = (control_word >> CW_Operation_mode_specific0) & 1U;
 
-      if (start_homing && !homed)
+      if (!start_homing || started)  // a homing starts with the rising edge of the bit
       {
-        set_status_bit(SW_Manufacturer_specific1);  // Motor active
-      }
-      else
-      {
-        homed = false;
+        started = start_homing;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
         continue;
       }
-      {
-        std::lock_guard<std::mutex> lock(w_mutex);
-        (*this)[CiaRegister::StatusWord][0] = status_word;
-        this->TpdoEvent(1);
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      started = true;
 
-      if (start_homing)
+      // Methods 35 and 37 take the current position at once: homing attained stays set, if it was
+      const int8_t method = (*this)[CiaRegister::HomingMethod][0];
+      if (method != 35 && method != 37)
       {
+        homed = false;
+        set_status_bit(SW_Manufacturer_specific1);  // Motor active
+        clear_status_bit(SW_Target_reached);
+        clear_status_bit(SW_Operation_mode_specific0);
+        {
+          std::lock_guard<std::mutex> lock(w_mutex);
+          (*this)[CiaRegister::StatusWord][0] = status_word;
+          this->TpdoEvent(1);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
         clear_status_bit(SW_Manufacturer_specific1);  // Motor inactive
-        set_status_bit(SW_Target_reached);            // Homing complete
-        set_status_bit(SW_Operation_mode_specific0);  // Homing attained
-        (*this)[CiaRegister::StatusWord][0] = status_word;
-        (*this)[CiaRegister::ActualPosition][0] = static_cast<int32_t>(0);
-        (*this)[CiaRegister::ActualVelocity][0] = static_cast<int32_t>(0);
-        homed = true;
       }
+      set_status_bit(SW_Target_reached);            // Homing complete
+      set_status_bit(SW_Operation_mode_specific0);  // Homing attained
+      (*this)[CiaRegister::StatusWord][0] = status_word;
+      (*this)[CiaRegister::ActualPosition][0] = static_cast<int32_t>(0);
+      (*this)[CiaRegister::ActualVelocity][0] = static_cast<int32_t>(0);
+      homed = true;
     }
   }
 
@@ -555,6 +561,17 @@ protected:
   {
     std::scoped_lock<std::mutex> lock(w_mutex);
     status_word &= ~(1UL << bit);
+  }
+
+  /// The mode's own statusword bits on entry: 10 (target reached) and 12, which says "homing
+  /// attained" (still, if the drive was homed before) or, in csp, "follows the target".
+  void set_mode_status(int8_t mode)
+  {
+    const bool csp = mode == Cyclic_Synchronous_Position;
+    std::scoped_lock<std::mutex> lock(w_mutex);
+    status_word &= ~((1U << SW_Target_reached) | (1U << SW_Operation_mode_specific0));
+    if (csp || mode == Homing) status_word |= 1U << SW_Target_reached;
+    if (csp || (mode == Homing && homed)) status_word |= 1U << SW_Operation_mode_specific0;
   }
 
   void set_switch_on_disabled()
@@ -728,9 +745,7 @@ protected:
 
     if (old_operation_mode.load() != operation_mode.load())
     {
-      // Clear homing-related/ack bits on mode change so new targets are accepted
-      clear_status_bit(SW_Operation_mode_specific0);
-      clear_status_bit(SW_Target_reached);
+      set_mode_status(operation_mode.load());
       {
         std::scoped_lock<std::mutex> lock(w_mutex);
         (*this)[0x6041][0] = status_word;
@@ -947,7 +962,13 @@ protected:
         case Cyclic_Synchronous_Position:
         case Cyclic_Synchronous_Velocity:
         case Cyclic_Synchronous_Torque:
-          operation_mode.store(mode);
+          if (operation_mode.exchange(mode) != mode)
+          {
+            // a drive changes the mode display and these bits together
+            set_mode_status(mode);
+            std::scoped_lock<std::mutex> lock(w_mutex);
+            (*this)[CiaRegister::StatusWord][0] = status_word;
+          }
           break;
         default:
           std::cout << "Error: Master tried to set unknown operation mode." << std::endl;
