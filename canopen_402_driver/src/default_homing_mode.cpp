@@ -74,12 +74,23 @@ bool DefaultHomingMode::executeHoming()
     return error("homing error before start");
   }
 
+  const bool was_attained = status_ & MASK_Attained;
   execute_ = true;
 
   // ensure start
-  if (!cond_.wait_until(
-        lock, prepare_time,
-        masked_status_not_equal<MASK_Error | MASK_Attained | MASK_Reached, MASK_Reached>(status_)))
+  if (was_attained)
+  {
+    // The bit is from the homing before; it proves nothing until the drive has seen the start
+    // bit. A drive that homes at once may never clear it: give it time, then take the bit as is.
+    cond_.wait_for(
+      lock, start_time_,
+      masked_status_not_equal<
+        MASK_Error | MASK_Attained | MASK_Reached, MASK_Attained | MASK_Reached>(status_));
+  }
+  else if (!cond_.wait_until(
+             lock, prepare_time,
+             masked_status_not_equal<MASK_Error | MASK_Attained | MASK_Reached, MASK_Reached>(
+               status_)))
   {
     return error("homing did not start");
   }

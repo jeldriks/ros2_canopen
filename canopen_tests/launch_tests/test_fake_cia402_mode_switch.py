@@ -272,3 +272,15 @@ class TestModeSwitch(unittest.TestCase):
         self.dev.trigger("cyclic_velocity_mode")
         self.assertEqual(self.dev.travel(0.5), 0)
         self.assertAlmostEqual(self.dev.position(), here, delta=1)
+
+    def test_9_every_init_homes_again(self):
+        # a homed drive shows "homing attained" as soon as it is back in homing mode
+        for method in (35, 1):  # takes the position at once; moves, so it clears the bit
+            self.dev.sdo_write(0x6098, 0, method)
+            for _ in range(2):
+                self.dev.trigger("cyclic_position_mode")
+                self.dev.target(0.1)
+                self.dev.wait_position(100)
+                self.dev.trigger("disable")
+                self.dev.trigger("init")
+                self.dev.wait_position(0)
