@@ -34,6 +34,7 @@
 #include "canopen_fake_slaves/base_slave.hpp"
 #include "canopen_fake_slaves/motion_generator.hpp"
 #include "lifecycle_msgs/msg/state.hpp"
+#include "std_srvs/srv/set_bool.hpp"
 #include "std_srvs/srv/trigger.hpp"
 
 using namespace lely;
@@ -492,6 +493,7 @@ protected:
       const int8_t method = (*this)[CiaRegister::HomingMethod][0];
       if (method != 35 && method != 37)
       {
+        if (late_homing_status) std::this_thread::sleep_for(std::chrono::milliseconds(500));
         homed = false;
         set_status_bit(SW_Manufacturer_specific1);  // Motor active
         clear_status_bit(SW_Target_reached);
@@ -503,6 +505,11 @@ protected:
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         clear_status_bit(SW_Manufacturer_specific1);  // Motor inactive
+        if (!((control_word >> CW_Operation_mode_specific0) & 1U))
+        {
+          set_status_bit(SW_Target_reached);  // Homing interrupted: no new reference
+          continue;
+        }
       }
       set_status_bit(SW_Target_reached);            // Homing complete
       set_status_bit(SW_Operation_mode_specific0);  // Homing attained
@@ -980,6 +987,9 @@ protected:
   }
 
 public:
+  /// A homing with motion shows only after 500 ms that it has started.
+  std::atomic<bool> late_homing_status{false};
+
   /// Enter Fault as a drive error would; the mode loops stop. Call on the CANopen loop thread.
   void inject_fault()
   {
@@ -1109,6 +1119,17 @@ public:
         response->success = applied->load();
       });
 
+    late_homing_status_service_ = this->create_service<std_srvs::srv::SetBool>(
+      "~/late_homing_status",
+      [this](
+        const std::shared_ptr<std_srvs::srv::SetBool::Request> request,
+        std::shared_ptr<std_srvs::srv::SetBool::Response> response)
+      {
+        std::scoped_lock<std::mutex> lock(slave_mutex_);
+        response->success = slave_ != nullptr;
+        if (slave_ != nullptr) slave_->late_homing_status = request->data;
+      });
+
     // Loop::run() reports any errno a task left behind (e.g. ENOTTY from logging) as an error.
     std::error_code ec;
     loop.run(ec);
@@ -1127,6 +1148,7 @@ private:
   std::mutex slave_mutex_;
   DelayedBootSlave * slave_ = nullptr;  // set while run() drives the CANopen event loop
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr inject_fault_service_;
+  rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr late_homing_status_service_;
 };
 }  // namespace ros2_canopen
 #endif

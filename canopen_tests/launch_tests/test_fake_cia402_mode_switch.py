@@ -36,7 +36,7 @@ import pytest
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
-from std_srvs.srv import Trigger
+from std_srvs.srv import SetBool, Trigger
 
 DEVICE = "/test1/cia402_device_1/"
 POSITION_LIMITS = 0x607D
@@ -284,3 +284,22 @@ class TestModeSwitch(unittest.TestCase):
                 self.dev.trigger("disable")
                 self.dev.trigger("init")
                 self.dev.wait_position(0)
+
+    def test_a_homing_that_shows_no_start_fails(self, proc_output):
+        # "homing attained" of the homing before stays set for longer than the driver waits: to
+        # call that done would drop the start bit and end the motion without a new reference
+        late = SLAVE + "late_homing_status"
+        self.dev.sdo_write(0x6098, 0, 17)
+        self.dev.trigger("cyclic_position_mode")
+        self.dev.target(0.1)
+        self.dev.wait_position(100)
+        self.assertTrue(self.dev.call(late, SetBool, SetBool.Request(data=True)).success)
+        self.dev.trigger("disable")
+        self.assertFalse(self.dev.call("init", Trigger, Trigger.Request()).success)
+        proc_output.assertWaitFor("homing did not start", timeout=5.0, stream="stdout")
+        time.sleep(1.0)  # the drive has noticed that the start bit is gone
+        self.assertEqual(self.dev.position(), 100)
+        self.assertTrue(self.dev.call(late, SetBool, SetBool.Request(data=False)).success)
+        self.dev.trigger("disable")
+        self.dev.trigger("init")
+        self.dev.wait_position(0)
