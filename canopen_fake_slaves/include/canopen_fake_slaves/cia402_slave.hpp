@@ -475,11 +475,17 @@ protected:
 
   void run_homing_mode()
   {
-    bool started = false;
-    while ((state.load() == InternalState::Operation_Enable) && (operation_mode.load() == Homing) &&
-           (rclcpp::ok()))
+    const auto homing_enabled = [this]
+    { return state.load() == InternalState::Operation_Enable && operation_mode.load() == Homing; };
+    const auto start_bit = [this]
     {
-      const bool start_homing = (control_word >> CW_Operation_mode_specific0) & 1U;
+      std::scoped_lock<std::mutex> lock(w_mutex);
+      return ((control_word >> CW_Operation_mode_specific0) & 1U) != 0;
+    };
+    bool started = false;
+    while (homing_enabled() && rclcpp::ok())
+    {
+      const bool start_homing = start_bit();
 
       if (!start_homing || started)  // a homing starts with the rising edge of the bit
       {
@@ -501,26 +507,25 @@ protected:
       if (method != 35 && method != 37)
       {
         if (late_homing_status) std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        if (!homing_enabled()) break;  // a fault, a disable or another mode ended it
         homed = false;
         set_status_bit(SW_Manufacturer_specific1);  // Motor active
         clear_status_bit(SW_Target_reached);
         clear_status_bit(SW_Operation_mode_specific0);
-        {
-          std::lock_guard<std::mutex> lock(w_mutex);
-          (*this)[CiaRegister::StatusWord][0] = status_word;
-          this->TpdoEvent(1);
-        }
+        publish_status();
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         clear_status_bit(SW_Manufacturer_specific1);  // Motor inactive
-        if (!((control_word >> CW_Operation_mode_specific0) & 1U))
+        if (!homing_enabled()) break;
+        if (!start_bit())
         {
           set_status_bit(SW_Target_reached);  // Homing interrupted: no new reference
+          publish_status();
           continue;
         }
       }
       set_status_bit(SW_Target_reached);            // Homing complete
       set_status_bit(SW_Operation_mode_specific0);  // Homing attained
-      (*this)[CiaRegister::StatusWord][0] = status_word;
+      publish_status();
       (*this)[CiaRegister::ActualPosition][0] = static_cast<int32_t>(0);
       (*this)[CiaRegister::ActualVelocity][0] = static_cast<int32_t>(0);
       homed = true;
@@ -575,6 +580,13 @@ protected:
   {
     std::scoped_lock<std::mutex> lock(w_mutex);
     status_word &= ~(1UL << bit);
+  }
+
+  void publish_status()
+  {
+    std::scoped_lock<std::mutex> lock(w_mutex);
+    (*this)[CiaRegister::StatusWord][0] = status_word;
+    this->TpdoEvent(1);
   }
 
   /// The mode's own statusword bits on entry: 10 (target reached) and 12, which says "homing
@@ -1003,12 +1015,6 @@ public:
   void inject_fault()
   {
     RCLCPP_WARN(rclcpp::get_logger("cia402_slave"), "Injected fault");
-    auto publish_status = [this]()
-    {
-      std::scoped_lock<std::mutex> lock(w_mutex);
-      (*this)[CiaRegister::StatusWord][0] = status_word;
-      this->TpdoEvent(1);
-    };
     // CiA 402 transitions 13 and 14: Fault Reaction Active, then Fault. The fake stops at once,
     // so the reaction is over immediately; a SYNC-driven TPDO may only ever show Fault.
     set_fault_reaction_active();
