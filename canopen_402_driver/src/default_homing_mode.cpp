@@ -33,7 +33,7 @@ bool DefaultHomingMode::read(const uint16_t & sw)
 {
   std::scoped_lock lock(mutex_);
   uint16_t old = status_;
-  status_ = sw & (MASK_Reached | MASK_Attained | MASK_Error);
+  status_ = sw & (MASK_Reached | MASK_Attained | MASK_Error | MASK_State);
   if (old != status_)
   {
     cond_.notify_all();
@@ -46,6 +46,12 @@ bool DefaultHomingMode::write(Mode::OpModeAccesser & cw)
   if (execute_)
   {
     cw.set(CW_StartHoming);
+    std::scoped_lock lock(mutex_);
+    if (!start_sent_)
+    {
+      start_sent_ = true;
+      cond_.notify_all();
+    }
     return true;
   }
   return false;
@@ -75,7 +81,14 @@ bool DefaultHomingMode::executeHoming()
   }
 
   const bool was_attained = status_ & MASK_Attained;
+  start_sent_ = false;
   execute_ = true;
+
+  // Motor402 calls write() only while the drive is in Operation Enabled
+  if (!cond_.wait_until(lock, prepare_time, [this] { return start_sent_; }))
+  {
+    return error("homing start bit not sent");
+  }
 
   // ensure start
   if (was_attained)
@@ -131,6 +144,12 @@ bool DefaultHomingMode::executeHoming()
   if (status_ & MASK_Error)
   {
     return error("homing error during stop");
+  }
+
+  // A drive that faults or is disabled can keep the bits of the homing before.
+  if ((status_ & MASK_State) != STATE_Enabled)
+  {
+    return error("drive not enabled at the end of the homing");
   }
 
   if ((status_ & MASK_Reached) && (status_ & MASK_Attained))

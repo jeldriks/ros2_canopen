@@ -309,3 +309,15 @@ class TestModeSwitch(unittest.TestCase):
         self.dev.trigger("init")
         self.dev.wait_position(0)
         self.assertTrue(self.dev.call(late, SetBool, SetBool.Request(data=False)).success)
+
+    def test_c_homing_that_ends_in_a_fault_fails(self):
+        # the drive keeps "homing attained" of the homing before, but took no new reference
+        fault = SLAVE + "fault_at_homing"
+        self.leave_zero(35)
+        self.assertTrue(self.dev.call(fault, SetBool, SetBool.Request(data=True)).success)
+        self.dev.trigger("disable")
+        self.assertFalse(self.dev.call("init", Trigger, Trigger.Request()).success)
+        self.assertEqual(self.dev.position(), 100)
+        self.assertTrue(self.dev.call(fault, SetBool, SetBool.Request(data=False)).success)
+        self.dev.trigger("init")
+        self.dev.wait_position(0)

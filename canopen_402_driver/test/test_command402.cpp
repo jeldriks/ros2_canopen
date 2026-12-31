@@ -33,6 +33,7 @@
 #include <lely/io2/vcan.hpp>
 
 #include "canopen_402_driver/command.hpp"
+#include "canopen_402_driver/default_homing_mode.hpp"
 #include "canopen_402_driver/motor.hpp"
 #include "gtest/gtest.h"
 
@@ -674,4 +675,31 @@ TEST_F(Motor402Drive, SwitchModeKeepsTheOldModeWhenTheSeedFails)
   refuse_velocity_writes_ = true;
   EXPECT_FALSE(run([this] { return motor_->enterModeAndWait(8); }));
   EXPECT_EQ(motor_->getMode(), 9);
+}
+
+// A homed drive shows "attained" and "reached" all the time: with method 35 only the start bit and
+// the state of the drive tell a homing from none.
+TEST_F(Motor402Drive, HomingOfAHomedDriveNeedsTheStartBitAndAnEnabledDrive)
+{
+  const uint16_t homed = (1U << S::SW_Target_reached) | (1U << S::SW_Operation_mode_specific0);
+  ros2_canopen::DefaultHomingMode homing(bridge_, 1);
+  uint16_t cw = 0;
+  ros2_canopen::Mode::OpModeAccesser start_bit(cw);
+  // Motor402 writes the mode only while the drive is enabled; the drive ends in state
+  const auto home = [&](bool written, S::InternalState state)
+  {
+    homing.read(statusword(S::Operation_Enable) | homed);
+    auto done = std::async(std::launch::async, [&] { return homing.executeHoming(); });
+    while (done.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready)
+    {
+      if (written && homing.write(start_bit)) homing.read(statusword(state) | homed);
+    }
+    return done.get();
+  };
+  EXPECT_TRUE(home(true, S::Operation_Enable));
+  EXPECT_FALSE(home(false, S::Operation_Enable));
+  for (auto state : {S::Fault_Reaction_Active, S::Fault, S::Switched_On, S::Quick_Stop_Active})
+  {
+    EXPECT_FALSE(home(true, state)) << state;
+  }
 }

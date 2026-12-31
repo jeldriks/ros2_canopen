@@ -489,6 +489,12 @@ protected:
       }
       started = true;
 
+      if (fault_at_homing)
+      {
+        this->GetExecutor().post([this] { inject_fault(); });
+        continue;
+      }
+
       // Methods 35 and 37 take the current position at once: homing attained stays set, if it was
       const int8_t method = (*this)[CiaRegister::HomingMethod][0];
       if (method < 0) continue;  // manufacturer-specific, unknown here: nothing shows a start
@@ -990,6 +996,8 @@ protected:
 public:
   /// A homing with motion shows only after 500 ms that it has started.
   std::atomic<bool> late_homing_status{false};
+  /// The start of a homing ends in a fault; "homing attained" stays, if it was set.
+  std::atomic<bool> fault_at_homing{false};
 
   /// Enter Fault as a drive error would; the mode loops stop. Call on the CANopen loop thread.
   void inject_fault()
@@ -1131,6 +1139,17 @@ public:
         if (slave_ != nullptr) slave_->late_homing_status = request->data;
       });
 
+    fault_at_homing_service_ = this->create_service<std_srvs::srv::SetBool>(
+      "~/fault_at_homing",
+      [this](
+        const std::shared_ptr<std_srvs::srv::SetBool::Request> request,
+        std::shared_ptr<std_srvs::srv::SetBool::Response> response)
+      {
+        std::scoped_lock<std::mutex> lock(slave_mutex_);
+        response->success = slave_ != nullptr;
+        if (slave_ != nullptr) slave_->fault_at_homing = request->data;
+      });
+
     // Loop::run() reports any errno a task left behind (e.g. ENOTTY from logging) as an error.
     std::error_code ec;
     loop.run(ec);
@@ -1150,6 +1169,7 @@ private:
   DelayedBootSlave * slave_ = nullptr;  // set while run() drives the CANopen event loop
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr inject_fault_service_;
   rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr late_homing_status_service_;
+  rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr fault_at_homing_service_;
 };
 }  // namespace ros2_canopen
 #endif

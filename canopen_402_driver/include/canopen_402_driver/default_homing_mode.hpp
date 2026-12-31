@@ -35,6 +35,7 @@ class DefaultHomingMode : public HomingMode
   std::mutex mutex_;
   std::condition_variable cond_;
   uint16_t status_{0};
+  bool start_sent_{false};  // a controlword with the start bit went out in this homing
 
   const int homing_timeout_seconds_;
   // Methods 35 and 37 on a homed drive: many SYNC cycles, the start bit goes out, the drive answers
@@ -45,6 +46,10 @@ class DefaultHomingMode : public HomingMode
     MASK_Reached = (1 << State402::SW_Target_reached),
     MASK_Attained = (1 << SW_Attained),
     MASK_Error = (1 << SW_Error),
+    // The bits of the drive's state and their value in Operation Enabled. Bit 2 alone is not
+    // enough: quick stop active and fault reaction active have it, too.
+    MASK_State = 0x6F,
+    STATE_Enabled = 0x27,
   };
   bool error(const std::string & msg)
   {
