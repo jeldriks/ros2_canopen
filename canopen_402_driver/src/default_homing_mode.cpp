@@ -89,6 +89,7 @@ bool DefaultHomingMode::executeHoming()
   {
     return error("homing start bit not sent");
   }
+  prepare_time = std::chrono::steady_clock::now() + std::chrono::seconds(1);
 
   // ensure start
   if (was_attained)

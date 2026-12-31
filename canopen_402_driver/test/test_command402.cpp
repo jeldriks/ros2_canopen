@@ -753,3 +753,25 @@ TEST_F(Motor402Drive, HomingNeedsTheConfirmationOfTheDrive)
   };
   EXPECT_FALSE(run([this] { return motor_->handleInit(); }));
 }
+
+// The axis still brakes for 0.8 s when the drive is in homing mode; then the homing takes 0.5 s to
+// show its start.
+TEST_F(Motor402Drive, HomingHasOneSecondFromTheStartBit)
+{
+  using clock = std::chrono::steady_clock;
+  using std::chrono::milliseconds;
+  register_homing(17);
+  clock::time_point mode_on{}, start{};
+  on_cycle_ = [&](uint16_t cw, S::InternalState &)
+  {
+    const auto now = clock::now();
+    if (mode_ != MotorBase::Homing) return;
+    if (mode_on == clock::time_point{}) mode_on = now;
+    if ((cw & START_BIT) && start == clock::time_point{}) start = now;
+    sw_flags_ = HOMED;
+    if (now - mode_on < milliseconds(800)) sw_flags_ &= ~(1U << S::SW_Target_reached);
+    if (start == clock::time_point{}) return;
+    if (now - start > milliseconds(500) && now - start < milliseconds(600)) sw_flags_ = 0;
+  };
+  EXPECT_TRUE(run([this] { return motor_->handleInit(); }));
+}
