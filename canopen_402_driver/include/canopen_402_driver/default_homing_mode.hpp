@@ -27,6 +27,7 @@ namespace ros2_canopen
 class DefaultHomingMode : public HomingMode
 {
   const uint16_t base_index = 0x6098;
+  const uint16_t status_index = 0x6041;
   uint16_t channel_offset_;  // Channel offset for multi-axis support (CiA 402-2)
   std::shared_ptr<LelyDriverBridge> driver;
 

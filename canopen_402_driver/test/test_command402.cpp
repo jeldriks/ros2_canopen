@@ -326,6 +326,11 @@ protected:
   std::atomic<int32_t> velocity_{0};        // last 0x60FF download
   std::atomic<bool> refuse_position_reads_{false};
   std::atomic<bool> refuse_velocity_writes_{false};
+  std::atomic<int8_t> homing_method_{35};    // 0x6098 by SDO
+  std::atomic<uint16_t> sdo_statusword_{0};  // 0x6041 by SDO
+  bool gone_{false};                         // no PDO from the drive: the copies stay
+  // Each cycle of run(): the controlword and the state the drive goes to
+  std::function<void(uint16_t, S::InternalState &)> on_cycle_;
 
   void SetUp() override
   {
@@ -340,6 +345,20 @@ protected:
       [this](uint16_t, uint8_t, int8_t & v)
       {
         v = mode_;
+        return std::error_code();
+      });
+    drive_->OnRead<int8_t>(
+      0x6098, 0,
+      [this](uint16_t, uint8_t, int8_t & v)
+      {
+        v = homing_method_;
+        return std::error_code();
+      });
+    drive_->OnRead<uint16_t>(
+      0x6041, 0,
+      [this](uint16_t, uint8_t, uint16_t & v)
+      {
+        v = sdo_statusword_;
         return std::error_code();
       });
     drive_->OnRead<int32_t>(
@@ -415,9 +434,13 @@ protected:
 
   void set_state(S::InternalState state)
   {
-    if (mode_written_.exchange(false)) bridge_->set_mode_display(mode_);
-    state_ = state;
-    bridge_->set_statusword(statusword(state) | sw_flags_);
+    if (!gone_)
+    {
+      if (mode_written_.exchange(false)) bridge_->set_mode_display(mode_);
+      state_ = state;
+      sdo_statusword_ = statusword(state) | sw_flags_;
+      bridge_->set_statusword(sdo_statusword_);
+    }
     motor_->handleRead();
   }
 
@@ -433,6 +456,18 @@ protected:
   {
     bridge_->set_supported_drive_modes(0xFFFFFFFF);
     for (uint16_t mode : {8, 9}) motor_->registerMode<TestMode>(mode, mode);
+  }
+
+  // Homing mode of a drive that was homed before: it shows "attained" and "reached" all the time.
+  static constexpr uint16_t START_BIT = 1U << Command402::CW_Operation_mode_specific0;
+  static constexpr uint16_t HOMED =
+    (1U << S::SW_Target_reached) | (1U << S::SW_Operation_mode_specific0);
+  void register_homing(int8_t method)
+  {
+    homing_method_ = method;
+    sw_flags_ = HOMED;
+    bridge_->set_supported_drive_modes(0xFFFFFFFF);
+    motor_->registerMode<ros2_canopen::DefaultHomingMode>(MotorBase::Homing, bridge_, 1);
   }
 
   // Runs `request` while the drive reacts to every controlword write, one PDO cycle per
@@ -457,6 +492,7 @@ protected:
         fault_returns = false;
         next = S::Fault_Reaction_Active;
       }
+      if (on_cycle_) on_cycle_(cw, next);
       previous_cw_ = cw;
       set_state(next);
     }
@@ -678,29 +714,42 @@ TEST_F(Motor402Drive, SwitchModeKeepsTheOldModeWhenTheSeedFails)
   EXPECT_EQ(motor_->getMode(), 9);
 }
 
-// A homed drive shows "attained" and "reached" all the time: with method 35 only the start bit and
-// the state of the drive tell a homing from none.
-TEST_F(Motor402Drive, HomingOfAHomedDriveNeedsTheStartBitAndAnEnabledDrive)
+// With method 35 a homed drive may never change its bits.
+TEST_F(Motor402Drive, HomingFailsWithoutTheStartBit)
 {
-  const uint16_t homed = (1U << S::SW_Target_reached) | (1U << S::SW_Operation_mode_specific0);
   ros2_canopen::DefaultHomingMode homing(bridge_, 1);
-  uint16_t cw = 0;
-  ros2_canopen::Mode::OpModeAccesser start_bit(cw);
-  // Motor402 writes the mode only while the drive is enabled; the drive ends in state
-  const auto home = [&](bool written, S::InternalState state)
+  homing.read(statusword(S::Operation_Enable) | HOMED);
+  EXPECT_FALSE(homing.executeHoming());  // nobody calls write()
+}
+
+TEST_F(Motor402Drive, HomingNeedsTheConfirmationOfTheDrive)
+{
+  register_homing(35);
+  EXPECT_TRUE(run([this] { return motor_->handleInit(); }));
+
+  // It faults. Its statusword keeps the bits.
+  on_cycle_ = [](uint16_t cw, S::InternalState & next)
   {
-    homing.read(statusword(S::Operation_Enable) | homed);
-    auto done = std::async(std::launch::async, [&] { return homing.executeHoming(); });
-    while (done.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready)
-    {
-      if (written && homing.write(start_bit)) homing.read(statusword(state) | homed);
-    }
-    return done.get();
+    if (cw & START_BIT) next = S::Fault;
   };
-  EXPECT_TRUE(home(true, S::Operation_Enable));
-  EXPECT_FALSE(home(false, S::Operation_Enable));
-  for (auto state : {S::Fault_Reaction_Active, S::Fault, S::Switched_On, S::Quick_Stop_Active})
+  EXPECT_FALSE(run([this] { return motor_->handleInit(); }));
+
+  // It restarts. No PDO says so.
+  on_cycle_ = [this](uint16_t cw, S::InternalState &)
   {
-    EXPECT_FALSE(home(true, state)) << state;
-  }
+    if (!(cw & START_BIT)) return;
+    gone_ = true;
+    sdo_statusword_ = statusword(S::Switch_On_Disabled);
+  };
+  EXPECT_FALSE(run([this] { return motor_->handleInit(); }));
+  gone_ = false;
+
+  // It falls silent.
+  on_cycle_ = [this](uint16_t cw, S::InternalState &)
+  {
+    if (!(cw & START_BIT) || gone_) return;
+    gone_ = true;
+    on_loop([this] { master_->Command(lely::canopen::NmtCommand::STOP, 2); });
+  };
+  EXPECT_FALSE(run([this] { return motor_->handleInit(); }));
 }

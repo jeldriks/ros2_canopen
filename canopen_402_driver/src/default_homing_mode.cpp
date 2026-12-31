@@ -33,7 +33,7 @@ bool DefaultHomingMode::read(const uint16_t & sw)
 {
   std::scoped_lock lock(mutex_);
   uint16_t old = status_;
-  status_ = sw & (MASK_Reached | MASK_Attained | MASK_Error | MASK_State);
+  status_ = sw & (MASK_Reached | MASK_Attained | MASK_Error);
   if (old != status_)
   {
     cond_.notify_all();
@@ -146,17 +146,28 @@ bool DefaultHomingMode::executeHoming()
     return error("homing error during stop");
   }
 
-  // A drive that faults or is disabled can keep the bits of the homing before.
-  if ((status_ & MASK_State) != STATE_Enabled)
+  lock.unlock();  // read() needs it, and an SDO request can take a while
+
+  // The bits can still be those of the homing before: the drive has faulted, was disabled, or is
+  // gone or restarted, and then the copy of its last PDO stays as it was. Ask the drive itself.
+  uint16_t sw = 0;
+  bool answered = false;
+  try
   {
-    return error("drive not enabled at the end of the homing");
+    answered = driver->sync_sdo_read_typed<uint16_t>(
+      status_index + channel_offset_, 0x0, sw, std::chrono::seconds(homing_timeout_seconds_));
+  }
+  catch (const std::exception & e)
+  {
+    std::cout << e.what() << std::endl;
+  }
+  if (
+    !answered ||
+    (sw & (MASK_State | MASK_Attained | MASK_Error)) != (STATE_Enabled | MASK_Attained))
+  {
+    return error("drive does not confirm the homing");
   }
 
-  if ((status_ & MASK_Reached) && (status_ & MASK_Attained))
-  {
-    execute_ = false;
-    return true;
-  }
-
-  return error("something went wrong while homing");
+  execute_ = false;
+  return true;
 }
