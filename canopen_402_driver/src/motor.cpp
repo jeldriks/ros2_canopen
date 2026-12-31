@@ -530,6 +530,10 @@ bool Motor402::handleInit()
   if (!homing->executeHoming())
   {
     std::cout << "Homing failed" << std::endl;
+    // handleWrite() touches the mode's bits only on an enabled drive: after a fault the start bit
+    // would stay up, and handleRecover() would enable the drive with it in homing mode.
+    std::scoped_lock lock(cw_mutex_);
+    control_word_ &= ~(1 << Command402::CW_Operation_mode_specific0);
     return false;
   }
   RCLCPP_INFO(rclcpp::get_logger("canopen_402_driver"), "Init: Switch no mode");

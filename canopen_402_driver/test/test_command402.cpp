@@ -775,3 +775,18 @@ TEST_F(Motor402Drive, HomingHasOneSecondFromTheStartBit)
   };
   EXPECT_TRUE(run([this] { return motor_->handleInit(); }));
 }
+
+TEST_F(Motor402Drive, RecoverAfterAFailedHomingSendsNoStartBit)
+{
+  register_homing(35);
+  on_cycle_ = [](uint16_t cw, S::InternalState & next)
+  {
+    if (cw & START_BIT) next = S::Fault;
+  };
+  ASSERT_FALSE(run([this] { return motor_->handleInit(); }));
+  on_cycle_ = nullptr;
+  cws_.clear();
+  EXPECT_TRUE(run([this] { return motor_->handleRecover(); }));
+  EXPECT_EQ(state_, S::Operation_Enable);
+  for (uint16_t cw : cws_) EXPECT_FALSE(cw & START_BIT) << std::hex << cw;
+}

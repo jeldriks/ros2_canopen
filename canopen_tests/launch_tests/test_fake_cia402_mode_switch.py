@@ -319,5 +319,10 @@ class TestModeSwitch(unittest.TestCase):
         self.assertFalse(self.dev.call("init", Trigger, Trigger.Request()).success)
         self.assertEqual(self.dev.position(), 100)
         self.assertTrue(self.dev.call(fault, SetBool, SetBool.Request(data=False)).success)
+        # the drive is still in homing mode: recover enables it, but must not start a homing
+        self.dev.trigger("recover")
+        time.sleep(0.5)
+        self.assertEqual(self.dev.position(), 100)
+        self.dev.trigger("disable")
         self.dev.trigger("init")
         self.dev.wait_position(0)
