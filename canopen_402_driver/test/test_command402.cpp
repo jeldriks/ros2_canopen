@@ -393,10 +393,11 @@ protected:
   {
     motor_.reset();
     on_loop([this] { bridge_.reset(); });
-    loop_.stop();
-    loop_thread_.join();
+    // Before the loop stops: their destructors wait for tasks that run there.
     master_.reset();
     drive_.reset();
+    loop_.stop();
+    loop_thread_.join();
   }
 
   // The bridge is a FiberDriver: its fiber executor belongs to the thread that runs the loop.
