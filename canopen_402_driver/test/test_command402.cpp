@@ -500,6 +500,24 @@ protected:
     return result.get();
   }
 
+  // init of a homed drive with method 35; at_start is what happens when it gets the start bit.
+  // Once per test: a failed homing leaves the drive in another state than the next one needs.
+  bool home(const std::function<void(S::InternalState &)> & at_start)
+  {
+    register_homing(35);
+    bool started = false;
+    on_cycle_ = [&](uint16_t cw, S::InternalState & next)
+    {
+      if (started || !(cw & START_BIT)) return;
+      started = true;
+      at_start(next);
+    };
+    const bool homed = run([this] { return motor_->handleInit(); });
+    on_cycle_ = nullptr;
+    EXPECT_TRUE(started) << "the drive never got the start bit";
+    return homed;
+  }
+
   // No controlword commanded Enable Operation (transitions 4 and 16).
   void expect_no_enable_operation()
   {
@@ -722,36 +740,35 @@ TEST_F(Motor402Drive, HomingFailsWithoutTheStartBit)
   EXPECT_FALSE(homing.executeHoming());  // nobody calls write()
 }
 
-TEST_F(Motor402Drive, HomingNeedsTheConfirmationOfTheDrive)
+TEST_F(Motor402Drive, HomingConfirmedByTheDriveSucceeds)
 {
-  register_homing(35);
-  EXPECT_TRUE(run([this] { return motor_->handleInit(); }));
+  EXPECT_TRUE(home([](S::InternalState &) {}));
+}
 
-  // It faults. Its statusword keeps the bits.
-  on_cycle_ = [](uint16_t cw, S::InternalState & next)
-  {
-    if (cw & START_BIT) next = S::Fault;
-  };
-  EXPECT_FALSE(run([this] { return motor_->handleInit(); }));
+TEST_F(Motor402Drive, HomingNeedsTheConfirmationAfterAFault)
+{
+  // the statusword keeps the bits
+  EXPECT_FALSE(home([](S::InternalState & next) { next = S::Fault; }));
+}
 
-  // It restarts. No PDO says so.
-  on_cycle_ = [this](uint16_t cw, S::InternalState &)
-  {
-    if (!(cw & START_BIT)) return;
-    gone_ = true;
-    sdo_statusword_ = statusword(S::Switch_On_Disabled);
-  };
-  EXPECT_FALSE(run([this] { return motor_->handleInit(); }));
-  gone_ = false;
+TEST_F(Motor402Drive, HomingNeedsTheConfirmationAfterARestart)
+{
+  EXPECT_FALSE(home(
+    [this](S::InternalState &)
+    {
+      gone_ = true;  // no PDO says so
+      sdo_statusword_ = statusword(S::Switch_On_Disabled);
+    }));
+}
 
-  // It falls silent.
-  on_cycle_ = [this](uint16_t cw, S::InternalState &)
-  {
-    if (!(cw & START_BIT) || gone_) return;
-    gone_ = true;
-    on_loop([this] { master_->Command(lely::canopen::NmtCommand::STOP, 2); });
-  };
-  EXPECT_FALSE(run([this] { return motor_->handleInit(); }));
+TEST_F(Motor402Drive, HomingNeedsTheConfirmationOfASilentDrive)
+{
+  EXPECT_FALSE(home(
+    [this](S::InternalState &)
+    {
+      gone_ = true;
+      on_loop([this] { master_->Command(lely::canopen::NmtCommand::STOP, 2); });
+    }));
 }
 
 // The axis still brakes for 0.8 s when the drive is in homing mode; then the homing takes 0.5 s to
