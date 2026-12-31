@@ -37,7 +37,7 @@ class DefaultHomingMode : public HomingMode
   uint16_t status_{0};
 
   const int homing_timeout_seconds_;
-  // Many SYNC cycles: the start bit goes out, the drive answers
+  // Methods 35 and 37 on a homed drive: many SYNC cycles, the start bit goes out, the drive answers
   static constexpr std::chrono::milliseconds start_time_{250};
 
   enum SW_masks

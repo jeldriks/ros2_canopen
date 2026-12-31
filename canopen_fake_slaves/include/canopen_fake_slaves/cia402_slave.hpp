@@ -491,6 +491,7 @@ protected:
 
       // Methods 35 and 37 take the current position at once: homing attained stays set, if it was
       const int8_t method = (*this)[CiaRegister::HomingMethod][0];
+      if (method < 0) continue;  // manufacturer-specific, unknown here: nothing shows a start
       if (method != 35 && method != 37)
       {
         if (late_homing_status) std::this_thread::sleep_for(std::chrono::milliseconds(500));

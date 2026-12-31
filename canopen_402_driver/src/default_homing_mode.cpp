@@ -80,14 +80,15 @@ bool DefaultHomingMode::executeHoming()
   // ensure start
   if (was_attained)
   {
-    // The bit is from the homing before; it proves nothing until the drive has seen the start bit
-    const bool cleared = cond_.wait_for(
-      lock, start_time_,
-      masked_status_not_equal<
-        MASK_Error | MASK_Attained | MASK_Reached, MASK_Attained | MASK_Reached>(status_));
+    // The bit is from the homing before; it proves nothing until the drive has seen the start bit.
     // Methods 35 and 37 take the position at once, so the drive may never clear it. Any other
     // method moves: going on would drop the start bit and end the motion without a reference.
-    if (!cleared && hmode != 35 && hmode != 37)
+    const bool moves = hmode != 35 && hmode != 37;
+    const bool cleared = cond_.wait_until(
+      lock, moves ? prepare_time : std::chrono::steady_clock::now() + start_time_,
+      masked_status_not_equal<
+        MASK_Error | MASK_Attained | MASK_Reached, MASK_Attained | MASK_Reached>(status_));
+    if (!cleared && moves)
     {
       return error("homing did not start");
     }

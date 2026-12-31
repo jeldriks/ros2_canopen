@@ -285,21 +285,27 @@ class TestModeSwitch(unittest.TestCase):
                 self.dev.trigger("init")
                 self.dev.wait_position(0)
 
-    def test_a_homing_that_shows_no_start_fails(self, proc_output):
-        # "homing attained" of the homing before stays set for longer than the driver waits: to
-        # call that done would drop the start bit and end the motion without a new reference
-        late = SLAVE + "late_homing_status"
-        self.dev.sdo_write(0x6098, 0, 17)
+    def leave_zero(self, method):
+        self.dev.sdo_write(0x6098, 0, method)
         self.dev.trigger("cyclic_position_mode")
         self.dev.target(0.1)
         self.dev.wait_position(100)
-        self.assertTrue(self.dev.call(late, SetBool, SetBool.Request(data=True)).success)
+
+    def test_a_homing_that_shows_no_start_fails(self, proc_output):
+        # "homing attained" of the homing before stays set: that is no new reference
+        self.leave_zero(-1)
         self.dev.trigger("disable")
         self.assertFalse(self.dev.call("init", Trigger, Trigger.Request()).success)
         proc_output.assertWaitFor("homing did not start", timeout=5.0, stream="stdout")
-        time.sleep(1.0)  # the drive has noticed that the start bit is gone
         self.assertEqual(self.dev.position(), 100)
-        self.assertTrue(self.dev.call(late, SetBool, SetBool.Request(data=False)).success)
+
+    def test_b_homing_with_motion_may_start_late(self):
+        # "homing attained" of the homing before stays set for 500 ms (slow SYNC, brake): to give
+        # up earlier would drop the start bit and end the motion without a new reference
+        late = SLAVE + "late_homing_status"
+        self.leave_zero(17)
+        self.assertTrue(self.dev.call(late, SetBool, SetBool.Request(data=True)).success)
         self.dev.trigger("disable")
         self.dev.trigger("init")
         self.dev.wait_position(0)
+        self.assertTrue(self.dev.call(late, SetBool, SetBool.Request(data=False)).success)
