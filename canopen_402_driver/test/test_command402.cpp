@@ -790,3 +790,16 @@ TEST_F(Motor402Drive, RecoverAfterAFailedHomingSendsNoStartBit)
   EXPECT_EQ(state_, S::Operation_Enable);
   for (uint16_t cw : cws_) EXPECT_FALSE(cw & START_BIT) << std::hex << cw;
 }
+
+// The drive never shows a start: a start bit left up could begin the motion later.
+TEST_F(Motor402Drive, HomingThatDoesNotStartDropsTheStartBit)
+{
+  register_homing(17);
+  ASSERT_FALSE(run([this] { return motor_->handleInit(); }));
+  bool sent = false;
+  for (uint16_t cw : cws_) sent = sent || (cw & START_BIT);
+  EXPECT_TRUE(sent);
+  cycle();
+  EXPECT_EQ(state_, S::Operation_Enable);
+  EXPECT_FALSE(bridge_->controlword() & START_BIT);
+}
